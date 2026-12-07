@@ -557,7 +557,7 @@
           2. Tùy Biến Trạm & Tọa Độ
         </button>
         <button onclick="switchAdminTab('logs')" id="admin-tab-btn-logs" class="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 font-bold text-xs sm:text-sm">
-          3. Nhật Ký Nộp Bài & GPS
+          3. Nhật Ký Nộp Bài & BXH
         </button>
       </div>
 
@@ -582,6 +582,17 @@
                   <div class="text-[11px] text-slate-400 mt-0.5">Mở tất cả trạm trên bản đồ cùng lúc</div>
                 </button>
               </div>
+            </div>
+
+            <!-- GPS Proximity Lock Toggle -->
+            <div class="p-3.5 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-3">
+              <div>
+                <div class="text-xs font-bold text-sky-300 uppercase">📡 Khóa Trạm Theo Khoảng Cách GPS</div>
+                <div class="text-[11px] text-slate-400 mt-0.5">Bắt buộc đội di chuyển lại gần tâm trạm (trong bán kính quy định) mới được mở trạm</div>
+              </div>
+              <label class="inline-flex items-center cursor-pointer">
+                <input id="admin-gps-lock-toggle" type="checkbox" checked onchange="toggleAdminGpsLock(this.checked)" class="w-5 h-5 accent-yellow-400" />
+              </label>
             </div>
 
             <!-- Access Code -->
@@ -636,7 +647,7 @@
           <!-- Add New Captain Form -->
           <div class="grid grid-cols-1 sm:grid-cols-4 gap-2.5 p-3.5 rounded-xl bg-slate-950 border border-slate-800">
             <input id="new-cap-team" type="text" placeholder="Tên đội (VD: Đại Bàng Đỏ)" class="px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white" />
-            <input id="new-cap-user" type="text" placeholder="Tài khoản (VD: dt_doi3)" class="px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs font-mono-code text-yellow-300" />
+            <input id="new-cap-user" type="text" placeholder="Tài khoản (VD: dt_doi2)" class="px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs font-mono-code text-yellow-300" />
             <input id="new-cap-pass" type="text" placeholder="Mật khẩu (VD: 123456)" class="px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs font-mono-code text-white" />
             <button onclick="adminAddCaptainAccount()" class="py-2 px-3 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs">
               + Cấp Tài Khoản Đội
@@ -673,11 +684,17 @@
         <div id="admin-stations-editor" class="space-y-4"></div>
       </div>
 
-      <!-- TAB 3: SUBMISSION & GPS LOGS -->
+      <!-- TAB 3: SUBMISSION, LIVE LEADERBOARD & GPS LOGS -->
       <div id="admin-tab-logs" class="hidden space-y-4">
-        <div class="glass-panel rounded-2xl p-5 border border-slate-800">
-          <h3 class="font-sport text-lg font-bold text-sky-400 uppercase mb-3">📋 Nhật Ký Check-In GPS & Bài Nộp Các Đội</h3>
-          <div id="admin-gps-logs-list" class="space-y-3"></div>
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <div class="lg:col-span-5 glass-panel rounded-2xl p-5 border border-orange-500/30">
+            <h3 class="font-sport text-lg font-bold text-orange-400 uppercase mb-3">🏆 Bảng Xếp Hạng Trực Tiếp (BTC)</h3>
+            <div id="admin-leaderboard-list" class="space-y-2"></div>
+          </div>
+          <div class="lg:col-span-7 glass-panel rounded-2xl p-5 border border-slate-800">
+            <h3 class="font-sport text-lg font-bold text-sky-400 uppercase mb-3">📋 Nhật Ký Check-In GPS & Bài Nộp Các Đội</h3>
+            <div id="admin-gps-logs-list" class="space-y-3"></div>
+          </div>
         </div>
       </div>
     </section>
@@ -688,7 +705,7 @@
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
     import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-    import { getFirestore, doc, setDoc, onSnapshot, collection, addDoc, query, orderBy, limit } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+    import { getFirestore, doc, setDoc, onSnapshot, collection, addDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
     const firebaseConfig = {
       apiKey: "AIzaSyC4qL4wJE4Zmdutwj2AOA7dWG9u8CJ-Lz4",
@@ -707,38 +724,86 @@
 
     window.fbState = { ready: false, uid: null, db, doc, setDoc, collection, addDoc };
 
-    signInAnonymously(auth).catch((err) => console.warn("Auth fallback:", err));
+    function updateSyncBadge(online, note = "") {
+      const badge = document.getElementById("cloud-sync-badge");
+      if (!badge) return;
+      if (online) {
+        badge.className = "inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono-code bg-emerald-500/15 text-emerald-400 border border-emerald-500/30";
+        badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span> SYNCED`;
+      } else {
+        badge.className = "inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono-code bg-amber-500/15 text-amber-300 border border-amber-500/30";
+        badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-amber-400"></span> ${note || "LOCAL"}`;
+      }
+    }
+
+    signInAnonymously(auth).catch((err) => {
+      console.warn("Firebase Auth error:", err);
+      updateSyncBadge(false, "AUTH ERR");
+    });
 
     onAuthStateChanged(auth, (user) => {
       if (!user) return;
       window.fbState.ready = true;
       window.fbState.uid = user.uid;
+      updateSyncBadge(true);
 
+      // 1. Sync Config
       const configRef = doc(db, "artifacts", APP_ID, "public", "data", "config", "main");
-      onSnapshot(configRef, (snap) => {
-        if (snap.exists()) {
-          window.applyCloudConfig(snap.data());
-        } else {
-          window.pushCloudConfig();
+      onSnapshot(
+        configRef,
+        (snap) => {
+          updateSyncBadge(true);
+          if (snap.exists()) {
+            if (typeof window.applyCloudConfig === "function") window.applyCloudConfig(snap.data());
+          } else {
+            if (typeof window.pushCloudConfig === "function") window.pushCloudConfig();
+          }
+        },
+        (err) => {
+          console.warn("Config sync error:", err);
+          updateSyncBadge(false, "RULE ERR");
         }
-      });
+      );
 
-      const teamsRef = doc(db, "artifacts", APP_ID, "public", "data", "runtime", "teamsState");
-      onSnapshot(teamsRef, (snap) => {
-        if (snap.exists()) {
-          window.applyCloudTeams(snap.data());
-        } else {
-          window.pushCloudTeams();
-        }
-      });
+      // 2. Sync Each Team Progress in dedicated documents
+      const teamsCol = collection(db, "artifacts", APP_ID, "public", "data", "teams");
+      onSnapshot(
+        teamsCol,
+        (snap) => {
+          const mergedTeams = {};
+          snap.forEach((d) => {
+            mergedTeams[d.id] = d.data();
+          });
+          if (typeof window.applyCloudTeamsMap === "function") window.applyCloudTeamsMap(mergedTeams);
+        },
+        (err) => console.warn("Teams sync error:", err)
+      );
 
+      // 3. Sync GPS & Proof Logs
+      const logsCol = collection(db, "artifacts", APP_ID, "public", "data", "gpsLogs");
+      onSnapshot(
+        logsCol,
+        (snap) => {
+          const allLogs = [];
+          snap.forEach((d) => allLogs.push({ id: d.id, ...d.data() }));
+          allLogs.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+          if (typeof window.applyCloudLogsList === "function") window.applyCloudLogsList(allLogs);
+        },
+        (err) => console.warn("Logs sync error:", err)
+      );
+
+      // 4. Sync Global Chat Messages
       const chatCol = collection(db, "artifacts", APP_ID, "public", "data", "globalChat");
-      const chatQ = query(chatCol, orderBy("ts", "asc"), limit(80));
-      onSnapshot(chatQ, (snap) => {
-        const msgs = [];
-        snap.forEach((d) => msgs.push(d.data()));
-        window.applyCloudChat(msgs);
-      });
+      onSnapshot(
+        chatCol,
+        (snap) => {
+          const msgs = [];
+          snap.forEach((d) => msgs.push({ id: d.id, ...d.data() }));
+          msgs.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+          if (typeof window.applyCloudChat === "function") window.applyCloudChat(msgs.slice(-100));
+        },
+        (err) => console.warn("Chat sync error:", err)
+      );
     });
   </script>
 
@@ -911,6 +976,7 @@
         programCode: "RACE2026",
         maxTeams: 20,
         displayMode: "sequential",
+        requireGpsProximity: true,
         captainAccounts: [
           { id: "cap_1", teamName: "Chiến Binh Lửa", username: "dt_doi1", password: "123", color: "#facc15", avatar: "🔥", authorized: true },
           { id: "cap_2", teamName: "Tia Chớp Xanh", username: "dt_doi2", password: "123", color: "#38bdf8", avatar: "⚡", authorized: true }
@@ -924,7 +990,7 @@
             locationVi: "Cổng Chính Quảng Trường",
             locationEn: "Main Square Gate",
             plusCode: "7PH72QXR+FV",
-            radius: 120,
+            radius: 100,
             clueVi: "Giải mật mã dịch chuyển +1: 'C A P I T A L' → Nhập từ khóa hoặc chụp ảnh check-in toàn đội tại cổng chính để mở khóa trạm tiếp theo.",
             clueEn: "Solve the cipher and take a creative team check-in photo at the Main Square Gate.",
             imageUrl: "",
@@ -938,7 +1004,7 @@
             locationVi: "Khu Vực Tượng Đài Trung Tâm",
             locationEn: "Central Monument Area",
             plusCode: "7PH72QXS+9M",
-            radius: 120,
+            radius: 100,
             clueVi: "Cử 2 thành viên dùng dây điều khiển móc xếp chồng 5 khối gỗ trong 3 phút. Chụp ảnh tháp hoàn thành và gửi tọa độ GPS.",
             clueEn: "Select 2 members to stack 5 blocks using string hooks within 3 minutes.",
             imageUrl: "",
@@ -952,7 +1018,7 @@
             locationVi: "Hồ Trung Tâm Công Viên",
             locationEn: "Central Park Lake",
             plusCode: "7PH72QXT+4P",
-            radius: 150,
+            radius: 120,
             clueVi: "Chọn 1 trong 2 nhánh: (A) Nhảy dây tập thể 100 cái hoặc (B) Chuyển nước đầy ống lấy bóng bàn. Gửi video/ảnh minh chứng lên Drive/YouTube.",
             clueEn: "Choose either (A) 100 group jump ropes or (B) Pipe water transfer challenge.",
             imageUrl: "",
@@ -980,7 +1046,7 @@
     let teamsRuntime = JSON.parse(localStorage.getItem("ar_teams_v4") || "null") || {};
     let gpsLogs = JSON.parse(localStorage.getItem("ar_logs_v4") || "null") || [];
     let chatMessages = JSON.parse(localStorage.getItem("ar_chat_v4") || "null") || [
-      { sender: "Ban Tổ Chức", team: "BTC", role: "admin", text: "Chào mừng các đội đến với Amazing Race! Hãy kiểm tra bản đồ và sẵn sàng xuất phát.", ts: Date.now() - 60000 }
+      { sender: "Ban Tổ Chức", team: "BTC", role: "admin", text: "Chào mừng các đội đến với Amazing Race! Hãy di chuyển lại gần trạm để mở khóa thử thách.", ts: Date.now() - 60000 }
     ];
 
     let currentLang = localStorage.getItem("ar_lang_v4") || "vi";
@@ -1000,24 +1066,41 @@
     let isChatPopupOpen = false;
 
     // ==================== CLOUD SYNC HELPERS ====================
+    function sanitizeDocId(name) {
+      return encodeURIComponent(String(name || "team").trim()).replace(/\./g, "_");
+    }
+
     window.pushCloudConfig = function () {
       localStorage.setItem("ar_config_v4", JSON.stringify(appConfig));
       if (window.fbState && window.fbState.ready) {
         const { db, doc, setDoc } = window.fbState;
-        setDoc(doc(db, "artifacts", "amazing-race-2026-live", "public", "data", "config", "main"), appConfig).catch(() => {});
+        setDoc(doc(db, "artifacts", "amazing-race-2026-live", "public", "data", "config", "main"), appConfig).catch((e) => console.warn(e));
+      }
+    };
+
+    window.pushSingleTeamToCloud = function (teamName) {
+      localStorage.setItem("ar_teams_v4", JSON.stringify(teamsRuntime));
+      const teamObj = teamsRuntime[teamName];
+      if (!teamObj) return;
+      if (window.fbState && window.fbState.ready) {
+        const { db, doc, setDoc } = window.fbState;
+        const docId = sanitizeDocId(teamName);
+        setDoc(doc(db, "artifacts", "amazing-race-2026-live", "public", "data", "teams", docId), teamObj).catch((e) => console.warn(e));
+      }
+    };
+
+    window.pushSingleLogToCloud = function (logObj) {
+      localStorage.setItem("ar_logs_v4", JSON.stringify(gpsLogs));
+      if (window.fbState && window.fbState.ready) {
+        const { db, collection, addDoc } = window.fbState;
+        addDoc(collection(db, "artifacts", "amazing-race-2026-live", "public", "data", "gpsLogs"), logObj).catch((e) => console.warn(e));
       }
     };
 
     window.pushCloudTeams = function () {
       localStorage.setItem("ar_teams_v4", JSON.stringify(teamsRuntime));
       localStorage.setItem("ar_logs_v4", JSON.stringify(gpsLogs));
-      if (window.fbState && window.fbState.ready) {
-        const { db, doc, setDoc } = window.fbState;
-        setDoc(doc(db, "artifacts", "amazing-race-2026-live", "public", "data", "runtime", "teamsState"), {
-          teamsRuntime,
-          gpsLogs
-        }).catch(() => {});
-      }
+      Object.keys(teamsRuntime).forEach((tName) => window.pushSingleTeamToCloud(tName));
     };
 
     window.applyCloudConfig = function (data) {
@@ -1033,15 +1116,27 @@
       }
     };
 
-    window.applyCloudTeams = function (data) {
-      if (!data) return;
-      teamsRuntime = data.teamsRuntime || {};
-      gpsLogs = data.gpsLogs || [];
+    window.applyCloudTeamsMap = function (cloudMap) {
+      if (!cloudMap) return;
+      Object.values(cloudMap).forEach((tm) => {
+        if (tm && tm.teamName) {
+          teamsRuntime[tm.teamName] = tm;
+        }
+      });
       localStorage.setItem("ar_teams_v4", JSON.stringify(teamsRuntime));
-      localStorage.setItem("ar_logs_v4", JSON.stringify(gpsLogs));
+      renderHubLeaderboard();
+      renderAdminLeaderboard();
       if (currentSession) renderPlayerLobby();
       if (!document.getElementById("view-admin").classList.contains("hidden")) {
         renderAdminOverview();
+      }
+    };
+
+    window.applyCloudLogsList = function (allLogs) {
+      if (!Array.isArray(allLogs)) return;
+      gpsLogs = allLogs;
+      localStorage.setItem("ar_logs_v4", JSON.stringify(gpsLogs));
+      if (!document.getElementById("view-admin").classList.contains("hidden")) {
         renderAdminLogs();
       }
     };
@@ -1284,7 +1379,7 @@
         if (color) teamsRuntime[teamName].color = color;
         if (avatar) teamsRuntime[teamName].avatar = avatar;
       }
-      window.pushCloudTeams();
+      window.pushSingleTeamToCloud(teamName);
     }
 
     function logoutPlayer() {
@@ -1430,32 +1525,189 @@
 
       if (teamsRuntime[currentSession.teamName]) {
         teamsRuntime[currentSession.teamName].lastGPS = { ...playerCurrentGPS, plusCode: pCode, updatedAt: Date.now() };
-        window.pushCloudTeams();
+        window.pushSingleTeamToCloud(currentSession.teamName);
       }
       renderPlayerLobby();
+    }
+    function isStationWithinRange(st) {
+      if (appConfig.requireGpsProximity === false) {
+        return { allowed: true, distance: 0, radius: st.radius || 100 };
+      }
+      const radius = Number(st.radius) || 100;
+      if (!playerCurrentGPS) {
+        return { allowed: false, distance: null, radius };
+      }
+      const stCoords = decodePlusCode(st.plusCode);
+      const dist = calcDistanceMeters(playerCurrentGPS.lat, playerCurrentGPS.lng, stCoords.lat, stCoords.lng);
+      return { allowed: dist <= radius, distance: dist, radius };
+    }
+
+    function renderHubStationsList(visibleStations, teamData) {
+      const list = document.getElementById("hub-stations-list");
+      const doneSet = new Set(teamData.completedStageIds || []);
+
+      list.innerHTML = visibleStations
+        .map((st) => {
+          const fullIdx = appConfig.stations.findIndex((x) => x.id === st.id);
+          const isDone = doneSet.has(st.id);
+          const title = currentLang === "vi" ? st.titleVi : st.titleEn;
+          const loc = currentLang === "vi" ? st.locationVi : st.locationEn;
+          const prox = isStationWithinRange(st);
+          const canEnter = isDone || prox.allowed;
+
+          let distBadge = "";
+          if (prox.distance !== null) {
+            distBadge = `<span class="text-[11px] font-mono-code ${prox.allowed ? "text-emerald-400 font-bold" : "text-amber-400"}">
+              ${prox.allowed ? `✓ ${prox.distance}m/${prox.radius}m` : `Cách ${prox.distance}m (cần ≤${prox.radius}m)`}
+            </span>`;
+          } else {
+            distBadge = `<span class="text-[11px] font-mono-code text-red-400">Chưa có GPS</span>`;
+          }
+
+          return `
+            <div class="p-3 rounded-xl bg-slate-950/90 border ${
+              isDone ? "border-emerald-500/40" : canEnter ? "border-yellow-400/60" : "border-slate-800"
+            } transition flex items-center justify-between gap-2">
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-1.5">
+                  <span class="px-1.5 py-0.5 rounded text-[10px] font-sport font-bold ${isDone ? "bg-emerald-500/20 text-emerald-300" : "bg-yellow-400/20 text-yellow-300"}">
+                    #${fullIdx + 1}
+                  </span>
+                  <h4 class="font-bold text-xs sm:text-sm text-white truncate">${title}</h4>
+                </div>
+                <div class="flex flex-wrap items-center gap-2 mt-1 text-[11px] text-slate-400">
+                  <span class="font-mono-code text-yellow-400/90">📍 ${st.plusCode}</span>
+                  ${distBadge}
+                </div>
+                <p class="text-[11px] text-slate-500 truncate mt-0.5">${loc}</p>
+              </div>
+              <div class="flex items-center gap-1.5 flex-shrink-0">
+                <button type="button" onclick="focusStationOnMap(${fullIdx})" title="Xem trên bản đồ" class="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 text-xs transition">
+                  🗺️
+                </button>
+                <button type="button" onclick="openStageDetail(${fullIdx})" class="px-3 py-2 rounded-xl text-xs font-bold transition ${
+                  isDone
+                    ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                    : canEnter
+                    ? "bg-yellow-400 hover:bg-yellow-300 text-slate-950 shadow"
+                    : "bg-slate-800 text-slate-400 border border-slate-700 hover:bg-slate-700"
+                }">
+                  ${
+                    isDone
+                      ? currentLang === "vi" ? "Đã qua ✓" : "Done ✓"
+                      : canEnter
+                      ? currentLang === "vi" ? "Mở trạm →" : "Enter →"
+                      : currentLang === "vi" ? "🔒 Lại gần để mở" : "🔒 Too far"
+                  }
+                </button>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+
+      if (appConfig.displayMode === "sequential" && visibleStations.length < appConfig.stations.length) {
+        const lockedCount = appConfig.stations.length - visibleStations.length;
+        list.innerHTML += `
+          <div class="p-3 rounded-xl bg-slate-900/50 border border-dashed border-slate-800 text-center text-xs text-slate-500">
+            🔒 ${currentLang === "vi" ? `Còn ${lockedCount} trạm tiếp theo sẽ mở sau khi hoàn thành trạm hiện tại.` : `${lockedCount} upcoming stage(s) locked until current stage is cleared.`}
+          </div>
+        `;
+      }
+    }
+
+    function buildLeaderboardHtml() {
+      // Combine captainAccounts + runtime teams so ALL teams appear immediately even before station 1
+      const mapByTeam = {};
+      (appConfig.captainAccounts || []).forEach((c) => {
+        mapByTeam[c.teamName] = {
+          teamName: c.teamName,
+          color: c.color || "#facc15",
+          completedStageIds: [],
+          startTime: null,
+          finishTime: null
+        };
+      });
+      Object.values(teamsRuntime).forEach((tm) => {
+        if (tm && tm.teamName) {
+          mapByTeam[tm.teamName] = { ...(mapByTeam[tm.teamName] || {}), ...tm };
+        }
+      });
+
+      const allTeams = Object.values(mapByTeam);
+      if (allTeams.length === 0) {
+        return `<p class="text-xs text-slate-500 text-center py-6">Chưa có đội nào trong danh sách</p>`;
+      }
+
+      const sorted = [...allTeams].sort((a, b) => {
+        const diffDone = (b.completedStageIds?.length || 0) - (a.completedStageIds?.length || 0);
+        if (diffDone !== 0) return diffDone;
+        if (!a.startTime && !b.startTime) return 0;
+        if (!a.startTime) return 1;
+        if (!b.startTime) return -1;
+        const aTime = (a.finishTime || Date.now()) - a.startTime;
+        const bTime = (b.finishTime || Date.now()) - b.startTime;
+        return aTime - bTime;
+      });
+
+      const totalSt = appConfig.stations.length;
+      return sorted
+        .map((tm, idx) => {
+          const done = tm.completedStageIds?.length || 0;
+          const rankIcon = idx === 0 ? "🥇" : idx === 1 ? "🥈" : idx === 2 ? "🥉" : `#${idx + 1}`;
+          const isMe = currentSession && currentSession.teamName === tm.teamName;
+          const statusNote = !tm.startTime
+            ? "Chưa xuất phát"
+            : tm.finishTime
+            ? "Đã về đích 🏁"
+            : `Đang đua (${done}/${totalSt})`;
+          return `
+            <div class="px-3 py-2.5 rounded-xl border ${isMe ? "bg-yellow-400/10 border-yellow-400/40" : "bg-slate-950/80 border-slate-800"} flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="font-sport font-bold text-sm w-6 text-center">${rankIcon}</span>
+                <span class="w-2.5 h-2.5 rounded-full flex-shrink-0" style="background:${tm.color || "#facc15"}"></span>
+                <div class="min-w-0">
+                  <div class="font-bold text-xs sm:text-sm text-white truncate">${tm.teamName}</div>
+                  <div class="text-[10px] text-slate-400">${statusNote}</div>
+                </div>
+              </div>
+              <div class="flex items-center gap-2 flex-shrink-0">
+                <span class="px-2 py-0.5 rounded bg-slate-900 font-mono-code text-xs font-bold text-emerald-400">${done}/${totalSt}</span>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+    }
+
+    function renderHubLeaderboard() {
+      const box = document.getElementById("hub-leaderboard-list");
+      if (box) box.innerHTML = buildLeaderboardHtml();
+    }
+
+    function renderAdminLeaderboard() {
+      const box = document.getElementById("admin-leaderboard-list");
+      if (box) box.innerHTML = buildLeaderboardHtml();
     }
 
     function switchHubMapMode(mode) {
       hubMapMode = mode;
-      const btnLeaf = document.getElementById("map-mode-leaflet");
-      const btnGmap = document.getElementById("map-mode-gmaps");
-      const wrapLeaf = document.getElementById("leaflet-map-wrapper");
-      const wrapGmap = document.getElementById("gmaps-embed-wrapper");
-
+      const leafletWrap = document.getElementById("leaflet-map-wrapper");
+      const gmapsWrap = document.getElementById("gmaps-embed-wrapper");
+      const btnLeaflet = document.getElementById("map-mode-leaflet");
+      const btnGmaps = document.getElementById("map-mode-gmaps");
       if (mode === "gmaps") {
-        btnGmap.className = "px-2.5 py-1 rounded-lg bg-yellow-400 text-slate-950 transition";
-        btnLeaf.className = "px-2.5 py-1 rounded-lg text-slate-300 hover:text-white transition";
-        wrapLeaf.classList.add("hidden");
-        wrapGmap.classList.remove("hidden");
+        leafletWrap.classList.add("hidden");
+        gmapsWrap.classList.remove("hidden");
+        btnGmaps.className = "px-2.5 py-1 rounded-lg bg-yellow-400 text-slate-950 transition";
+        btnLeaflet.className = "px-2.5 py-1 rounded-lg text-slate-300 hover:text-white transition";
         updateGoogleMapsEmbed();
       } else {
-        btnLeaf.className = "px-2.5 py-1 rounded-lg bg-yellow-400 text-slate-950 transition";
-        btnGmap.className = "px-2.5 py-1 rounded-lg text-slate-300 hover:text-white transition";
-        wrapGmap.classList.add("hidden");
-        wrapLeaf.classList.remove("hidden");
-        if (hubLeafletMap) {
-          setTimeout(() => hubLeafletMap.invalidateSize(), 60);
-        }
+        gmapsWrap.classList.add("hidden");
+        leafletWrap.classList.remove("hidden");
+        btnLeaflet.className = "px-2.5 py-1 rounded-lg bg-yellow-400 text-slate-950 transition";
+        btnGmaps.className = "px-2.5 py-1 rounded-lg text-slate-300 hover:text-white transition";
+        if (hubLeafletMap) setTimeout(() => hubLeafletMap.invalidateSize(), 60);
       }
     }
 
@@ -1595,103 +1847,6 @@
       }, 80);
     }
 
-    function renderHubStationsList(visibleStations, teamData) {
-      const list = document.getElementById("hub-stations-list");
-      const doneSet = new Set(teamData.completedStageIds || []);
-
-      list.innerHTML = visibleStations
-        .map((st) => {
-          const fullIdx = appConfig.stations.findIndex((x) => x.id === st.id);
-          const isDone = doneSet.has(st.id);
-          const title = currentLang === "vi" ? st.titleVi : st.titleEn;
-          const loc = currentLang === "vi" ? st.locationVi : st.locationEn;
-          const stCoords = decodePlusCode(st.plusCode);
-          let distBadge = "";
-          if (playerCurrentGPS) {
-            const dist = calcDistanceMeters(playerCurrentGPS.lat, playerCurrentGPS.lng, stCoords.lat, stCoords.lng);
-            distBadge = `<span class="text-[11px] font-mono-code text-sky-400">~${dist}m</span>`;
-          }
-
-          return `
-            <div class="p-3 rounded-xl bg-slate-950/90 border ${isDone ? "border-emerald-500/40" : "border-slate-800 hover:border-yellow-400/50"} transition flex items-center justify-between gap-2">
-              <div class="min-w-0 flex-1">
-                <div class="flex items-center gap-1.5">
-                  <span class="px-1.5 py-0.5 rounded text-[10px] font-sport font-bold ${isDone ? "bg-emerald-500/20 text-emerald-300" : "bg-yellow-400/20 text-yellow-300"}">
-                    #${fullIdx + 1}
-                  </span>
-                  <h4 class="font-bold text-xs sm:text-sm text-white truncate">${title}</h4>
-                </div>
-                <div class="flex items-center gap-2 mt-1 text-[11px] text-slate-400">
-                  <span class="font-mono-code text-yellow-400/90">📍 ${st.plusCode}</span>
-                  ${distBadge}
-                </div>
-                <p class="text-[11px] text-slate-500 truncate mt-0.5">${loc}</p>
-              </div>
-              <div class="flex items-center gap-1.5 flex-shrink-0">
-                <button type="button" onclick="focusStationOnMap(${fullIdx})" title="Xem trên bản đồ" class="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 text-xs transition">
-                  🗺️
-                </button>
-                <button type="button" onclick="openStageDetail(${fullIdx})" class="px-3 py-2 rounded-xl text-xs font-bold transition ${
-                  isDone
-                    ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
-                    : "bg-yellow-400 hover:bg-yellow-300 text-slate-950 shadow"
-                }">
-                  ${isDone ? (currentLang === "vi" ? "Đã qua ✓" : "Done ✓") : (currentLang === "vi" ? "Vào trạm →" : "Enter →")}
-                </button>
-              </div>
-            </div>
-          `;
-        })
-        .join("");
-
-      if (appConfig.displayMode === "sequential" && visibleStations.length < appConfig.stations.length) {
-        const lockedCount = appConfig.stations.length - visibleStations.length;
-        list.innerHTML += `
-          <div class="p-3 rounded-xl bg-slate-900/50 border border-dashed border-slate-800 text-center text-xs text-slate-500">
-            🔒 ${currentLang === "vi" ? `Còn ${lockedCount} trạm tiếp theo sẽ mở sau khi hoàn thành trạm hiện tại.` : `${lockedCount} upcoming stage(s) locked until current stage is cleared.`}
-          </div>
-        `;
-      }
-    }
-
-    function renderHubLeaderboard() {
-      const box = document.getElementById("hub-leaderboard-list");
-      const allTeams = Object.values(teamsRuntime);
-      if (allTeams.length === 0) {
-        box.innerHTML = `<p class="text-xs text-slate-500 text-center py-6">Chưa có đội nào xuất phát</p>`;
-        return;
-      }
-
-      const sorted = [...allTeams].sort((a, b) => {
-        const diffDone = (b.completedStageIds?.length || 0) - (a.completedStageIds?.length || 0);
-        if (diffDone !== 0) return diffDone;
-        const aTime = (a.finishTime || Date.now()) - (a.startTime || Date.now());
-        const bTime = (b.finishTime || Date.now()) - (b.startTime || Date.now());
-        return aTime - bTime;
-      });
-
-      const totalSt = appConfig.stations.length;
-      box.innerHTML = sorted
-        .map((tm, idx) => {
-          const done = tm.completedStageIds?.length || 0;
-          const rankIcon = idx === 0 ? "🥇" : idx === 1 ? "🥈" : idx === 2 ? "🥉" : `#${idx + 1}`;
-          const isMe = currentSession && currentSession.teamName === tm.teamName;
-          return `
-            <div class="px-3 py-2.5 rounded-xl border ${isMe ? "bg-yellow-400/10 border-yellow-400/40" : "bg-slate-950/80 border-slate-800"} flex items-center justify-between gap-2">
-              <div class="flex items-center gap-2 min-w-0">
-                <span class="font-sport font-bold text-sm w-6 text-center">${rankIcon}</span>
-                <span class="w-2.5 h-2.5 rounded-full flex-shrink-0" style="background:${tm.color || "#facc15"}"></span>
-                <span class="font-bold text-xs sm:text-sm text-white truncate">${tm.teamName}</span>
-              </div>
-              <div class="flex items-center gap-2 flex-shrink-0">
-                <span class="px-2 py-0.5 rounded bg-slate-900 font-mono-code text-xs font-bold text-emerald-400">${done}/${totalSt}</span>
-              </div>
-            </div>
-          `;
-        })
-        .join("");
-    }
-
     // ==================== GLOBAL GROUP CHAT (ALL ACCOUNTS) ====================
     function renderGlobalChat() {
       const box = document.getElementById("global-chat-messages");
@@ -1759,6 +1914,28 @@
     function openStageDetail(idx) {
       const st = appConfig.stations[idx];
       if (!st) return;
+
+      const tr = teamsRuntime[currentSession?.teamName] || { completedStageIds: [] };
+      const isDone = (tr.completedStageIds || []).includes(st.id);
+
+      // Enforce GPS proximity before unlocking stage
+      if (!isDone) {
+        const prox = isStationWithinRange(st);
+        if (!prox.allowed) {
+          const msg =
+            prox.distance === null
+              ? currentLang === "vi"
+                ? "📡 Vui lòng bật GPS và cập nhật vị trí đội trước khi mở trạm!"
+                : "📡 Please enable GPS and update your team location first!"
+              : currentLang === "vi"
+              ? `🔒 Bạn đang cách ${st.titleVi} ${prox.distance}m. Hãy di chuyển lại gần trong bán kính ${prox.radius}m để mở khóa trạm!`
+              : `🔒 You are ${prox.distance}m away from ${st.titleEn}. Move within ${prox.radius}m to unlock!`;
+          showToast(msg, "error");
+          focusStationOnMap(idx);
+          return;
+        }
+      }
+
       activeViewingStageIdx = idx;
 
       document.getElementById("player-hub-view").classList.add("hidden");
@@ -1858,6 +2035,15 @@
       }
 
       const st = appConfig.stations[activeViewingStageIdx];
+      const sim = document.getElementById("sim-gps-toggle").checked;
+      if (!sim) {
+        const prox = isStationWithinRange(st);
+        if (!prox.allowed) {
+          showToast(`🔒 Bạn cần đứng trong bán kính ${prox.radius}m của trạm để nộp bài (hiện tại: ${prox.distance ?? "?"}m)!`, "error");
+          return;
+        }
+      }
+
       const answerText = document.getElementById("stage-answer-input").value.trim();
       const proofLink = document.getElementById("stage-answer-link").value.trim();
       const tr = teamsRuntime[currentSession.teamName];
@@ -1870,8 +2056,7 @@
       }
 
       const currentPCode = playerCurrentGPS ? encodePlusCode(playerCurrentGPS.lat, playerCurrentGPS.lng) : st.plusCode;
-      gpsLogs.unshift({
-        id: "log_" + Date.now(),
+      const newLog = {
         teamName: currentSession.teamName,
         captain: currentSession.displayName,
         stageTitle: st.titleVi,
@@ -1880,9 +2065,11 @@
         proofLink,
         proofImage: playerProofImgData,
         ts: Date.now()
-      });
+      };
+      gpsLogs.unshift(newLog);
 
-      window.pushCloudTeams();
+      window.pushSingleTeamToCloud(currentSession.teamName);
+      window.pushSingleLogToCloud(newLog);
       showToast(`🎉 ${currentSession.teamName} đã hoàn thành ${st.titleVi}!`, "success");
       backToMainHub();
     }
@@ -1944,11 +2131,10 @@
       showToast(mode === "all" ? "🌐 Đã bật chế độ Hiển thị toàn bộ thử thách" : "🔒 Đã bật chế độ Hoàn thành từng trạm lần lượt", "success");
     }
 
-    function generateRandomCode() {
-      const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-      let code = "RACE-";
-      for (let i = 0; i < 4; i++) code += chars[Math.floor(Math.random() * chars.length)];
-      document.getElementById("admin-program-code").value = code;
+    function toggleAdminGpsLock(enabled) {
+      appConfig.requireGpsProximity = enabled;
+      window.pushCloudConfig();
+      showToast(enabled ? "📡 Đã bật khóa trạm theo bán kính GPS" : "🔓 Đã tắt khóa khoảng cách GPS (mở tự do)", "info");
     }
 
     function handleAdminLogoUpload(e) {
@@ -1977,6 +2163,8 @@
       document.getElementById("admin-max-teams").value = appConfig.maxTeams || 20;
       document.getElementById("admin-brand-name").value = appConfig.programName || "";
       document.getElementById("admin-brand-sub").value = appConfig.programSub || "";
+      const gpsLockEl = document.getElementById("admin-gps-lock-toggle");
+      if (gpsLockEl) gpsLockEl.checked = appConfig.requireGpsProximity !== false;
 
       const btnSeq = document.getElementById("mode-btn-sequential");
       const btnAll = document.getElementById("mode-btn-all");
@@ -2053,8 +2241,9 @@
       if (nextSt) {
         tr.completedStageIds.push(nextSt.id);
         if (tr.completedStageIds.length >= appConfig.stations.length) tr.finishTime = Date.now();
-        window.pushCloudTeams();
+        window.pushSingleTeamToCloud(teamName);
         renderAdminOverview();
+        renderAdminLeaderboard();
         showToast(`✅ Đã duyệt qua ${nextSt.titleVi} cho ${teamName}!`, "success");
       }
     }
@@ -2069,7 +2258,7 @@
               <span class="font-sport font-bold text-yellow-400">TRẠM #${idx + 1}</span>
               <button onclick="adminRemoveStation(${idx})" class="px-2.5 py-1 rounded-lg bg-red-500/20 text-red-300 text-xs font-bold">🗑️ Xóa trạm</button>
             </div>
-            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div class="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
               <div>
                 <label class="block text-[11px] text-slate-400 mb-1">Tên trạm (VI)</label>
                 <input type="text" value="${escapeHtml(st.titleVi)}" onchange="updateStationField(${idx}, 'titleVi', this.value)" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white" />
@@ -2081,6 +2270,10 @@
               <div>
                 <label class="block text-[11px] text-slate-400 mb-1">Mã Tọa Độ (Plus Code)</label>
                 <input type="text" value="${escapeHtml(st.plusCode)}" onchange="updateStationField(${idx}, 'plusCode', this.value.toUpperCase())" placeholder="7PH72QXR+FV" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-yellow-500/40 font-mono-code text-xs text-yellow-300" />
+              </div>
+              <div>
+                <label class="block text-[11px] text-slate-400 mb-1">Bán kính mở trạm (mét)</label>
+                <input type="number" min="10" max="5000" value="${Number(st.radius) || 100}" onchange="updateStationField(${idx}, 'radius', Number(this.value) || 100)" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-sky-500/40 font-mono-code text-xs text-sky-300" />
               </div>
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -2157,6 +2350,7 @@
 
     // ==================== ADMIN LOGS & RESET ====================
     function renderAdminLogs() {
+      renderAdminLeaderboard();
       const box = document.getElementById("admin-gps-logs-list");
       if (gpsLogs.length === 0) {
         box.innerHTML = `<p class="text-xs text-slate-500">Chưa có dữ liệu check-in nào từ các đội.</p>`;
