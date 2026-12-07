@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>AMAZING RACE — Hệ Thống Điều Hành Chặng Đua</title>
   <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:ital,wght@0,600;0,700;1,700&family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
@@ -52,22 +54,31 @@
       backdrop-filter: blur(14px);
       border: 1px solid rgba(255, 255, 255, 0.09);
     }
-    .radar-grid {
-      background-color: #0b101b;
-      background-image:
-        radial-gradient(circle at center, rgba(250, 204, 21, 0.08) 0%, transparent 70%),
-        linear-gradient(rgba(56, 189, 248, 0.08) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(56, 189, 248, 0.08) 1px, transparent 1px);
-      background-size: 100% 100%, 24px 24px, 24px 24px;
+    .leaflet-container {
+      font-family: 'Inter', sans-serif !important;
+      z-index: 10 !important;
+    }
+    .leaflet-popup-content-wrapper {
+      border-radius: 14px !important;
+      box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.25) !important;
     }
     @keyframes pulse-ring {
       0% { transform: scale(0.85); opacity: 0.9; }
-      100% { transform: scale(2.1); opacity: 0; }
+      100% { transform: scale(2.2); opacity: 0; }
     }
-    .gps-ping::after {
+    .team-gps-dot {
+      width: 18px;
+      height: 18px;
+      background: #0284c7;
+      border: 3px solid #ffffff;
+      border-radius: 9999px;
+      box-shadow: 0 2px 10px rgba(2, 132, 199, 0.65);
+      position: relative;
+    }
+    .team-gps-dot::after {
       content: '';
       position: absolute;
-      inset: -4px;
+      inset: -5px;
       border-radius: 9999px;
       border: 2px solid #38bdf8;
       animation: pulse-ring 1.8s infinite ease-out;
@@ -288,7 +299,7 @@
         </div>
       </div>
 
-      <!-- SUB-VIEW A: MAIN HUB (MAP + CHALLENGE COORDINATES + LIVE CHAT + LEADERBOARD) -->
+      <!-- SUB-VIEW A: MAIN HUB (BRIGHT MAP + CHALLENGE COORDINATES + POPUP CHAT & LEADERBOARD) -->
       <div id="player-hub-view" class="space-y-4">
         <!-- Mode Indicator Bar -->
         <div class="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-slate-900/90 border border-slate-800 text-xs">
@@ -302,11 +313,11 @@
           </button>
         </div>
 
-        <!-- Top Grid: Interactive Radar Map & Challenge Coordinates List -->
+        <!-- Top Grid: Bright Interactive Map & Challenge Coordinates List -->
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          <!-- Left 7 Cols: Live Tactical Map of Stations & Team Location -->
+          <!-- Left 7 Cols: Bright Street Map & Live Google Maps Toggle -->
           <div class="lg:col-span-7 glass-panel rounded-2xl p-4 border border-slate-800 flex flex-col">
-            <div class="flex items-center justify-between gap-2 mb-3">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
               <div>
                 <h3 class="font-sport text-base sm:text-lg font-bold text-white uppercase flex items-center gap-2">
                   <span>🗺️</span> <span data-i18n="hubMapTitle">Bản Đồ Vị Trí Các Trạm & Đội</span>
@@ -315,24 +326,42 @@
                   GPS Đội: Đang định vị...
                 </p>
               </div>
-              <a id="hub-open-gmaps-all" href="https://maps.google.com" target="_blank" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-semibold text-slate-200 border border-slate-700">
-                Google Maps ↗
-              </a>
+              <div class="flex items-center gap-1.5">
+                <div class="inline-flex rounded-xl bg-slate-950 p-1 border border-slate-800 text-[11px] font-bold">
+                  <button type="button" id="map-mode-leaflet" onclick="switchHubMapMode('leaflet')" class="px-2.5 py-1 rounded-lg bg-yellow-400 text-slate-950 transition">
+                    🗺️ <span data-i18n="streetMapTab">Bản đồ Trạm</span>
+                  </button>
+                  <button type="button" id="map-mode-gmaps" onclick="switchHubMapMode('gmaps')" class="px-2.5 py-1 rounded-lg text-slate-300 hover:text-white transition">
+                    📍 Google Maps
+                  </button>
+                </div>
+                <a id="hub-open-gmaps-all" href="https://maps.google.com" target="_blank" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-semibold text-slate-200 border border-slate-700">
+                  Mở App ↗
+                </a>
+              </div>
             </div>
 
-            <!-- Interactive SVG Radar / Tactical Map Canvas -->
-            <div id="tactical-map-canvas" class="relative w-full h-64 sm:h-72 rounded-xl radar-grid border border-slate-700/80 overflow-hidden select-none">
-              <!-- Rendered dynamically by JS -->
+            <!-- Bright Street Map Container (Leaflet) -->
+            <div id="leaflet-map-wrapper" class="relative w-full h-80 sm:h-96 rounded-xl overflow-hidden border border-slate-300/30 shadow-inner bg-slate-100">
+              <div id="tactical-map-canvas" class="w-full h-full"></div>
+              <button type="button" onclick="fitHubMapBounds()" class="absolute bottom-3 right-3 z-20 px-2.5 py-1.5 rounded-lg bg-white/95 hover:bg-white text-slate-900 text-[11px] font-bold shadow-md border border-slate-300">
+                🎯 <span data-i18n="recenterMapBtn">Thu phóng toàn bộ</span>
+              </button>
+            </div>
+
+            <!-- Live Google Maps Embed Container -->
+            <div id="gmaps-embed-wrapper" class="hidden relative w-full h-80 sm:h-96 rounded-xl overflow-hidden border border-slate-700 bg-slate-100">
+              <iframe id="hub-gmaps-iframe" class="w-full h-full border-0" loading="lazy" referrerpolicy="no-referrer-when-downgrade" src=""></iframe>
             </div>
 
             <!-- Map Legend -->
             <div class="flex flex-wrap items-center justify-between gap-2 mt-2.5 text-[11px] text-slate-400">
               <div class="flex items-center gap-3">
-                <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-sky-400 inline-block"></span> <span data-i18n="legendTeam">Vị trí đội bạn</span></span>
-                <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-yellow-400 inline-block"></span> <span data-i18n="legendActive">Trạm đang mở</span></span>
-                <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-emerald-400 inline-block"></span> <span data-i18n="legendDone">Đã hoàn thành</span></span>
+                <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-sky-500 inline-block"></span> <span data-i18n="legendTeam">Vị trí đội bạn</span></span>
+                <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-amber-500 inline-block"></span> <span data-i18n="legendActive">Trạm đang mở</span></span>
+                <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block"></span> <span data-i18n="legendDone">Đã hoàn thành</span></span>
               </div>
-              <span class="font-mono-code text-[10px] text-slate-500">PLUS CODE RADAR</span>
+              <span class="font-mono-code text-[10px] text-slate-500">GOOGLE PLUS CODE GPS</span>
             </div>
           </div>
 
@@ -344,27 +373,39 @@
               </h3>
               <span id="hub-station-count-pill" class="px-2 py-0.5 rounded-full bg-slate-800 text-xs font-mono-code text-slate-300">0 trạm</span>
             </div>
-            <div id="hub-stations-list" class="space-y-2.5 max-h-80 overflow-y-auto pr-1">
+            <div id="hub-stations-list" class="space-y-2.5 max-h-[26rem] overflow-y-auto pr-1">
               <!-- Station coordinate cards injected here -->
             </div>
           </div>
         </div>
 
-        <!-- Bottom Grid: Global Group Chat (All Accounts) & Live Leaderboard -->
-        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          <!-- Global Group Chat (7 Cols) -->
-          <div class="lg:col-span-7 glass-panel rounded-2xl p-4 border border-slate-800 flex flex-col">
-            <div class="flex items-center justify-between mb-2.5">
+        <!-- FLOATING ACTION BUTTONS FOR LEADERBOARD & GLOBAL CHAT POP-UPS -->
+        <div class="fixed bottom-4 right-4 z-40 flex items-center gap-2.5">
+          <button type="button" onclick="openHubPopup('leaderboard')" class="px-4 py-3 rounded-2xl bg-slate-900/95 hover:bg-slate-800 text-orange-400 border border-orange-500/40 font-sport font-bold text-xs sm:text-sm shadow-2xl flex items-center gap-2 transition hover:-translate-y-0.5">
+            <span class="text-base">🏆</span>
+            <span data-i18n="leaderboardBtn">Bảng Xếp Hạng</span>
+          </button>
+          <button type="button" onclick="openHubPopup('chat')" class="relative px-4 py-3 rounded-2xl bg-gradient-to-r from-yellow-400 to-orange-500 hover:brightness-110 text-slate-950 font-sport font-bold text-xs sm:text-sm shadow-2xl shadow-orange-500/30 flex items-center gap-2 transition hover:-translate-y-0.5">
+            <span class="text-base">💬</span>
+            <span data-i18n="chatPopupBtn">Chat Chung</span>
+            <span id="chat-unread-badge" class="hidden -top-1.5 -right-1.5 absolute min-w-[20px] h-5 px-1.5 rounded-full bg-red-600 text-white font-mono-code text-[11px] font-bold flex items-center justify-center border-2 border-slate-950">0</span>
+          </button>
+        </div>
+
+        <!-- POP-UP MODAL: GLOBAL GROUP CHAT (ALL ACCOUNTS) -->
+        <div id="popup-chat-modal" class="fixed inset-0 z-50 hidden items-end sm:items-center justify-center bg-black/70 backdrop-blur-sm p-0 sm:p-4">
+          <div class="glass-panel rounded-t-3xl sm:rounded-3xl w-full max-w-lg p-4 sm:p-5 border border-yellow-500/30 shadow-2xl flex flex-col max-h-[85vh]">
+            <div class="flex items-center justify-between pb-3 border-b border-slate-800">
               <div>
-                <h3 class="font-sport text-base sm:text-lg font-bold text-white uppercase flex items-center gap-2">
+                <h3 class="font-sport text-base sm:text-lg font-bold text-yellow-400 uppercase flex items-center gap-2">
                   <span>💬</span> <span data-i18n="globalChatTitle">Nhóm Chat Chung Toàn Đường Đua</span>
                 </h3>
                 <p class="text-[11px] text-slate-400" data-i18n="globalChatSub">Kênh trao đổi trực tiếp của tất cả các đội & Ban Tổ Chức</p>
               </div>
-              <span class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 text-[11px] font-semibold">Live Sync</span>
+              <button type="button" onclick="closeHubPopups()" class="w-8 h-8 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center font-bold">✕</button>
             </div>
 
-            <div id="global-chat-messages" class="h-60 overflow-y-auto rounded-xl bg-slate-950/90 border border-slate-800 p-3 space-y-2.5 mb-3">
+            <div id="global-chat-messages" class="flex-1 min-h-[260px] max-h-[52vh] overflow-y-auto rounded-xl bg-slate-950/95 border border-slate-800 p-3 space-y-2.5 my-3">
               <!-- Chat bubbles injected here -->
             </div>
 
@@ -375,16 +416,21 @@
               </button>
             </form>
           </div>
+        </div>
 
-          <!-- Live Leaderboard (5 Cols) -->
-          <div class="lg:col-span-5 glass-panel rounded-2xl p-4 border border-slate-800 flex flex-col">
-            <div class="flex items-center justify-between mb-2.5">
-              <h3 class="font-sport text-base sm:text-lg font-bold text-orange-400 uppercase flex items-center gap-2">
-                <span>🏆</span> <span data-i18n="leaderboardTitle">Bảng Xếp Hạng Trực Tiếp</span>
-              </h3>
-              <span class="text-[11px] text-slate-400" data-i18n="liveRankHint">Tự động cập nhật</span>
+        <!-- POP-UP MODAL: LIVE LEADERBOARD -->
+        <div id="popup-leaderboard-modal" class="fixed inset-0 z-50 hidden items-end sm:items-center justify-center bg-black/70 backdrop-blur-sm p-0 sm:p-4">
+          <div class="glass-panel rounded-t-3xl sm:rounded-3xl w-full max-w-md p-4 sm:p-5 border border-orange-500/30 shadow-2xl flex flex-col max-h-[82vh]">
+            <div class="flex items-center justify-between pb-3 border-b border-slate-800 mb-3">
+              <div>
+                <h3 class="font-sport text-base sm:text-lg font-bold text-orange-400 uppercase flex items-center gap-2">
+                  <span>🏆</span> <span data-i18n="leaderboardTitle">Bảng Xếp Hạng Trực Tiếp</span>
+                </h3>
+                <p class="text-[11px] text-slate-400" data-i18n="liveRankHint">Tự động cập nhật tiến độ các đội</p>
+              </div>
+              <button type="button" onclick="closeHubPopups()" class="w-8 h-8 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center font-bold">✕</button>
             </div>
-            <div id="hub-leaderboard-list" class="space-y-2 max-h-72 overflow-y-auto pr-1">
+            <div id="hub-leaderboard-list" class="space-y-2 overflow-y-auto pr-1 max-h-[58vh]">
               <!-- Leaderboard rows injected here -->
             </div>
           </div>
@@ -726,15 +772,19 @@
         gameModeStatusLabel: "Chế độ đường đua BTC:",
         updateGpsBtn: "Cập nhật vị trí đội",
         hubMapTitle: "Bản Đồ Vị Trí Các Trạm & Đội",
+        streetMapTab: "Bản đồ Trạm",
+        recenterMapBtn: "Thu phóng toàn bộ",
         legendTeam: "Vị trí đội bạn",
         legendActive: "Trạm đang mở",
         legendDone: "Đã hoàn thành",
         hubStationsTitle: "Tọa Độ Các Thử Thách",
+        leaderboardBtn: "Bảng Xếp Hạng",
+        chatPopupBtn: "Chat Chung",
         globalChatTitle: "Nhóm Chat Chung Toàn Đường Đua",
         globalChatSub: "Kênh trao đổi trực tiếp của tất cả các đội & Ban Tổ Chức",
         sendBtn: "Gửi",
         leaderboardTitle: "Bảng Xếp Hạng Trực Tiếp",
-        liveRankHint: "Tự động cập nhật",
+        liveRankHint: "Tự động cập nhật tiến độ các đội",
         backToHubBtn: "Quay lại Màn hình chính & Bản đồ",
         targetPlusCodeLabel: "Mã Tọa Độ Trạm",
         clueHeader: "📜 Mật Thư & Nhiệm Vụ Trạm",
@@ -771,20 +821,20 @@
         uploadAvatarBtn: "Upload",
         enterLobbyBtn: "ENTER RACE MAIN LOBBY",
         progressLabel: "Progress:",
-        raceTimerLabel: "Race Time",
-        logoutBtn: "Exit",
-        gameModeStatusLabel: "Organizer Stage Mode:",
-        updateGpsBtn: "Update Team GPS",
-        hubMapTitle: "Stations & Team Live Radar Map",
+        hubMapTitle: "Stations & Team Live Map",
+        streetMapTab: "Station Map",
+        recenterMapBtn: "Fit All Pins",
         legendTeam: "Your Team",
         legendActive: "Unlocked Stage",
         legendDone: "Completed",
         hubStationsTitle: "Challenge Coordinates",
+        leaderboardBtn: "Leaderboard",
+        chatPopupBtn: "Global Chat",
         globalChatTitle: "Global All-Teams Live Chat",
         globalChatSub: "Real-time channel for all teams & Organizers",
         sendBtn: "Send",
         leaderboardTitle: "Live Leaderboard",
-        liveRankHint: "Auto-sync",
+        liveRankHint: "Auto-sync team progress",
         backToHubBtn: "Back to Main Lobby & Map",
         targetPlusCodeLabel: "Station Plus Code",
         clueHeader: "📜 Station Clue & Mission",
@@ -942,6 +992,12 @@
     let playerCurrentGPS = null;
     let playerProofImgData = "";
     let raceTimerInterval = null;
+    let hubLeafletMap = null;
+    let hubMapLayerGroup = null;
+    let hubMapMode = "leaflet"; // 'leaflet' | 'gmaps'
+    let gmapsFocusCoords = null;
+    let lastSeenChatCount = 0;
+    let isChatPopupOpen = false;
 
     // ==================== CLOUD SYNC HELPERS ====================
     window.pushCloudConfig = function () {
@@ -992,11 +1048,58 @@
 
     window.applyCloudChat = function (msgs) {
       if (Array.isArray(msgs) && msgs.length > 0) {
+        const prevLen = chatMessages.length;
         chatMessages = msgs;
         localStorage.setItem("ar_chat_v4", JSON.stringify(chatMessages));
         renderGlobalChat();
+        if (!isChatPopupOpen && msgs.length > prevLen) {
+          updateUnreadChatBadge(msgs.length - lastSeenChatCount);
+        } else if (isChatPopupOpen) {
+          lastSeenChatCount = msgs.length;
+          updateUnreadChatBadge(0);
+        }
       }
     };
+
+    function updateUnreadChatBadge(count) {
+      const badge = document.getElementById("chat-unread-badge");
+      if (!badge) return;
+      if (count > 0) {
+        badge.textContent = count > 99 ? "99+" : String(count);
+        badge.classList.remove("hidden");
+      } else {
+        badge.classList.add("hidden");
+      }
+    }
+
+    function openHubPopup(type) {
+      closeHubPopups();
+      if (type === "chat") {
+        const modal = document.getElementById("popup-chat-modal");
+        modal.classList.remove("hidden");
+        modal.classList.add("flex");
+        isChatPopupOpen = true;
+        lastSeenChatCount = chatMessages.length;
+        updateUnreadChatBadge(0);
+        renderGlobalChat();
+      } else if (type === "leaderboard") {
+        const modal = document.getElementById("popup-leaderboard-modal");
+        modal.classList.remove("hidden");
+        modal.classList.add("flex");
+        renderHubLeaderboard();
+      }
+    }
+
+    function closeHubPopups() {
+      isChatPopupOpen = false;
+      ["popup-chat-modal", "popup-leaderboard-modal"].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) {
+          el.classList.add("hidden");
+          el.classList.remove("flex");
+        }
+      });
+    }
 
     // ==================== TOAST & CONFIRM MODAL ====================
     function showToast(msg, type = "info") {
@@ -1318,6 +1421,13 @@
       document.getElementById("hub-open-gmaps-all").href =
         `https://www.google.com/maps/search/?api=1&query=${playerCurrentGPS.lat},${playerCurrentGPS.lng}`;
 
+      if (!gmapsFocusCoords) {
+        gmapsFocusCoords = { lat: playerCurrentGPS.lat, lng: playerCurrentGPS.lng };
+      }
+      if (hubMapMode === "gmaps") {
+        updateGoogleMapsEmbed();
+      }
+
       if (teamsRuntime[currentSession.teamName]) {
         teamsRuntime[currentSession.teamName].lastGPS = { ...playerCurrentGPS, plusCode: pCode, updatedAt: Date.now() };
         window.pushCloudTeams();
@@ -1325,90 +1435,164 @@
       renderPlayerLobby();
     }
 
+    function switchHubMapMode(mode) {
+      hubMapMode = mode;
+      const btnLeaf = document.getElementById("map-mode-leaflet");
+      const btnGmap = document.getElementById("map-mode-gmaps");
+      const wrapLeaf = document.getElementById("leaflet-map-wrapper");
+      const wrapGmap = document.getElementById("gmaps-embed-wrapper");
+
+      if (mode === "gmaps") {
+        btnGmap.className = "px-2.5 py-1 rounded-lg bg-yellow-400 text-slate-950 transition";
+        btnLeaf.className = "px-2.5 py-1 rounded-lg text-slate-300 hover:text-white transition";
+        wrapLeaf.classList.add("hidden");
+        wrapGmap.classList.remove("hidden");
+        updateGoogleMapsEmbed();
+      } else {
+        btnLeaf.className = "px-2.5 py-1 rounded-lg bg-yellow-400 text-slate-950 transition";
+        btnGmap.className = "px-2.5 py-1 rounded-lg text-slate-300 hover:text-white transition";
+        wrapGmap.classList.add("hidden");
+        wrapLeaf.classList.remove("hidden");
+        if (hubLeafletMap) {
+          setTimeout(() => hubLeafletMap.invalidateSize(), 60);
+        }
+      }
+    }
+
+    function updateGoogleMapsEmbed() {
+      const iframe = document.getElementById("hub-gmaps-iframe");
+      if (!iframe) return;
+      const target = gmapsFocusCoords || playerCurrentGPS || decodePlusCode(appConfig.stations[0]?.plusCode);
+      const q = `${target.lat},${target.lng}`;
+      const nextSrc = `https://maps.google.com/maps?q=${encodeURIComponent(q)}&t=m&z=16&output=embed`;
+      if (iframe.src !== nextSrc) {
+        iframe.src = nextSrc;
+      }
+    }
+
+    function focusStationOnMap(fullIdx) {
+      const st = appConfig.stations[fullIdx];
+      if (!st) return;
+      const coords = decodePlusCode(st.plusCode);
+      gmapsFocusCoords = coords;
+      document.getElementById("hub-open-gmaps-all").href =
+        `https://www.google.com/maps/search/?api=1&query=${coords.lat},${coords.lng}`;
+
+      if (hubMapMode === "gmaps") {
+        updateGoogleMapsEmbed();
+      } else if (hubLeafletMap) {
+        hubLeafletMap.setView([coords.lat, coords.lng], 17, { animate: true });
+      }
+      showToast(`📍 Đã định vị ${currentLang === "vi" ? st.titleVi : st.titleEn} (${st.plusCode})`, "info");
+    }
+
+    function fitHubMapBounds() {
+      if (!hubLeafletMap || !hubMapLayerGroup) return;
+      const bounds = hubMapLayerGroup.getBounds();
+      if (bounds.isValid()) {
+        hubLeafletMap.fitBounds(bounds, { padding: [36, 36], maxZoom: 16 });
+      }
+    }
+
     function renderHubRadarMap(visibleStations, teamData) {
-      const canvas = document.getElementById("tactical-map-canvas");
-      const points = [];
+      const container = document.getElementById("tactical-map-canvas");
+      if (!container || typeof L === "undefined") return;
+
+      if (!hubLeafletMap) {
+        const initCenter = playerCurrentGPS || decodePlusCode(visibleStations[0]?.plusCode);
+        hubLeafletMap = L.map("tactical-map-canvas", {
+          zoomControl: true,
+          attributionControl: false
+        }).setView([initCenter.lat, initCenter.lng], 15);
+
+        // Bright Google Maps street tiles (works directly in iframe & GitHub Pages, no API key needed)
+        const googleStreetLayer = L.tileLayer("https://mt1.google.com/vt/lyrs=m&hl=vi&x={x}&y={y}&z={z}", {
+          maxZoom: 20,
+          subdomains: ["mt0", "mt1", "mt2", "mt3"]
+        });
+
+        const esriFallbackLayer = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}", {
+          maxZoom: 19
+        });
+
+        googleStreetLayer.on("tileerror", function () {
+          if (!hubLeafletMap.hasLayer(esriFallbackLayer)) {
+            esriFallbackLayer.addTo(hubLeafletMap);
+          }
+        });
+
+        googleStreetLayer.addTo(hubLeafletMap);
+
+        hubMapLayerGroup = L.featureGroup().addTo(hubLeafletMap);
+      }
+
+      hubMapLayerGroup.clearLayers();
+      const routeLatLngs = [];
 
       visibleStations.forEach((st) => {
         const coords = decodePlusCode(st.plusCode);
         const fullIdx = appConfig.stations.findIndex((x) => x.id === st.id);
         const isDone = (teamData.completedStageIds || []).includes(st.id);
-        points.push({
-          kind: "station",
-          label: `T${fullIdx + 1}`,
-          title: currentLang === "vi" ? st.titleVi : st.titleEn,
-          plusCode: st.plusCode,
-          lat: coords.lat,
-          lng: coords.lng,
-          isDone,
-          fullIdx
+        const title = currentLang === "vi" ? st.titleVi : st.titleEn;
+        routeLatLngs.push([coords.lat, coords.lng]);
+
+        const bgClass = isDone ? "#10b981" : "#f59e0b";
+        const pinIcon = L.divIcon({
+          className: "custom-station-pin",
+          html: `
+            <div style="transform: translate(-50%, -50%);" class="flex flex-col items-center cursor-pointer">
+              <div style="background:${bgClass}; color:#090b10; border:2.5px solid #ffffff;" class="px-2 py-0.5 rounded-full font-bold text-[11px] shadow-md whitespace-nowrap">
+                ${isDone ? "✓" : `T${fullIdx + 1}`}
+              </div>
+              <div class="mt-0.5 px-1.5 py-0.2 rounded bg-slate-900/90 text-white font-mono text-[9px] shadow whitespace-nowrap">
+                ${st.plusCode}
+              </div>
+            </div>
+          `,
+          iconSize: [0, 0]
         });
+
+        const marker = L.marker([coords.lat, coords.lng], { icon: pinIcon }).addTo(hubMapLayerGroup);
+        marker.bindPopup(`
+          <div style="min-width:165px; color:#0f172a;">
+            <div style="font-weight:800; font-size:13px;">${title}</div>
+            <div style="font-family:monospace; font-size:11px; color:#d97706; margin:2px 0;">📍 ${st.plusCode}</div>
+            <button onclick="openStageDetail(${fullIdx})" style="margin-top:6px; width:100%; background:#facc15; color:#090b10; font-weight:700; font-size:11px; padding:5px 8px; border-radius:8px; border:none; cursor:pointer;">
+              ${currentLang === "vi" ? "Mở thử thách trạm →" : "Open Stage →"}
+            </button>
+          </div>
+        `);
       });
+
+      if (routeLatLngs.length > 1) {
+        L.polyline(routeLatLngs, {
+          color: "#f59e0b",
+          weight: 3,
+          opacity: 0.85,
+          dashArray: "7, 7"
+        }).addTo(hubMapLayerGroup);
+      }
 
       if (playerCurrentGPS) {
-        points.push({
-          kind: "team",
-          label: teamData.teamName,
-          lat: playerCurrentGPS.lat,
-          lng: playerCurrentGPS.lng
+        const teamIcon = L.divIcon({
+          className: "custom-team-pin",
+          html: `
+            <div style="transform: translate(-50%, -50%);" class="flex flex-col items-center">
+              <div class="team-gps-dot"></div>
+              <div class="mt-1 px-2 py-0.5 rounded-full bg-sky-600 text-white font-bold text-[10px] shadow-md whitespace-nowrap border border-white">
+                📍 ${escapeHtml(teamData.teamName)}
+              </div>
+            </div>
+          `,
+          iconSize: [0, 0]
         });
+        L.marker([playerCurrentGPS.lat, playerCurrentGPS.lng], { icon: teamIcon, zIndexOffset: 1000 }).addTo(hubMapLayerGroup);
       }
 
-      if (points.length === 0) {
-        canvas.innerHTML = `<div class="w-full h-full flex items-center justify-center text-xs text-slate-500">Chưa có tọa độ trạm</div>`;
-        return;
-      }
-
-      const lats = points.map((p) => p.lat);
-      const lngs = points.map((p) => p.lng);
-      const minLat = Math.min(...lats), maxLat = Math.max(...lats);
-      const minLng = Math.min(...lngs), maxLng = Math.max(...lngs);
-      const spanLat = Math.max(maxLat - minLat, 0.0025);
-      const spanLng = Math.max(maxLng - minLng, 0.0025);
-
-      const toPercent = (lat, lng) => {
-        const x = 14 + ((lng - minLng) / spanLng) * 72;
-        const y = 82 - ((lat - minLat) / spanLat) * 64;
-        return { x: Math.min(88, Math.max(12, x)), y: Math.min(86, Math.max(14, y)) };
-      };
-
-      const stationPts = points.filter((p) => p.kind === "station").map((p) => ({ ...p, pos: toPercent(p.lat, p.lng) }));
-      let polyLines = "";
-      for (let i = 0; i < stationPts.length - 1; i++) {
-        polyLines += `<line x1="${stationPts[i].pos.x}%" y1="${stationPts[i].pos.y}%" x2="${stationPts[i + 1].pos.x}%" y2="${stationPts[i + 1].pos.y}%" stroke="rgba(250,204,21,0.4)" stroke-width="2" stroke-dasharray="5,5" />`;
-      }
-
-      let markersHtml = `<svg class="absolute inset-0 w-full h-full pointer-events-none">${polyLines}</svg>`;
-
-      stationPts.forEach((sp) => {
-        const pinColor = sp.isDone ? "bg-emerald-500 text-slate-950 border-emerald-200" : "bg-yellow-400 text-slate-950 border-white";
-        markersHtml += `
-          <button onclick="openStageDetail(${sp.fullIdx})" style="left:${sp.pos.x}%; top:${sp.pos.y}%"
-            class="absolute -translate-x-1/2 -translate-y-1/2 group z-10 flex flex-col items-center">
-            <span class="px-2 py-0.5 rounded-full text-[11px] font-sport font-bold border-2 shadow-lg ${pinColor} group-hover:scale-110 transition">
-              ${sp.isDone ? "✓" : sp.label}
-            </span>
-            <span class="mt-1 px-1.5 py-0.5 rounded bg-slate-950/90 border border-slate-700 text-[10px] font-mono-code text-slate-200 whitespace-nowrap">
-              ${sp.plusCode}
-            </span>
-          </button>
-        `;
-      });
-
-      const teamPt = points.find((p) => p.kind === "team");
-      if (teamPt) {
-        const tPos = toPercent(teamPt.lat, teamPt.lng);
-        markersHtml += `
-          <div style="left:${tPos.x}%; top:${tPos.y}%" class="absolute -translate-x-1/2 -translate-y-1/2 z-20 flex flex-col items-center pointer-events-none">
-            <div class="relative w-4 h-4 rounded-full bg-sky-400 border-2 border-white shadow-lg gps-ping"></div>
-            <span class="mt-1 px-2 py-0.5 rounded-full bg-sky-500 text-slate-950 font-bold text-[10px] whitespace-nowrap shadow">
-              📍 ${teamPt.label}
-            </span>
-          </div>
-        `;
-      }
-
-      canvas.innerHTML = markersHtml;
+      setTimeout(() => {
+        hubLeafletMap.invalidateSize();
+        fitHubMapBounds();
+      }, 80);
     }
 
     function renderHubStationsList(visibleStations, teamData) {
@@ -1429,8 +1613,8 @@
           }
 
           return `
-            <div class="p-3 rounded-xl bg-slate-950/90 border ${isDone ? "border-emerald-500/40" : "border-slate-800 hover:border-yellow-400/50"} transition flex items-center justify-between gap-2.5">
-              <div class="min-w-0">
+            <div class="p-3 rounded-xl bg-slate-950/90 border ${isDone ? "border-emerald-500/40" : "border-slate-800 hover:border-yellow-400/50"} transition flex items-center justify-between gap-2">
+              <div class="min-w-0 flex-1">
                 <div class="flex items-center gap-1.5">
                   <span class="px-1.5 py-0.5 rounded text-[10px] font-sport font-bold ${isDone ? "bg-emerald-500/20 text-emerald-300" : "bg-yellow-400/20 text-yellow-300"}">
                     #${fullIdx + 1}
@@ -1443,13 +1627,18 @@
                 </div>
                 <p class="text-[11px] text-slate-500 truncate mt-0.5">${loc}</p>
               </div>
-              <button onclick="openStageDetail(${fullIdx})" class="px-3 py-2 rounded-xl text-xs font-bold flex-shrink-0 transition ${
-                isDone
-                  ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
-                  : "bg-yellow-400 hover:bg-yellow-300 text-slate-950 shadow"
-              }">
-                ${isDone ? (currentLang === "vi" ? "Đã qua ✓" : "Done ✓") : (currentLang === "vi" ? "Vào trạm →" : "Enter →")}
-              </button>
+              <div class="flex items-center gap-1.5 flex-shrink-0">
+                <button type="button" onclick="focusStationOnMap(${fullIdx})" title="Xem trên bản đồ" class="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 text-xs transition">
+                  🗺️
+                </button>
+                <button type="button" onclick="openStageDetail(${fullIdx})" class="px-3 py-2 rounded-xl text-xs font-bold transition ${
+                  isDone
+                    ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                    : "bg-yellow-400 hover:bg-yellow-300 text-slate-950 shadow"
+                }">
+                  ${isDone ? (currentLang === "vi" ? "Đã qua ✓" : "Done ✓") : (currentLang === "vi" ? "Vào trạm →" : "Enter →")}
+                </button>
+              </div>
             </div>
           `;
         })
