@@ -66,6 +66,15 @@
       0% { transform: scale(0.85); opacity: 0.9; }
       100% { transform: scale(2.2); opacity: 0; }
     }
+    @keyframes score-pop {
+      0% { transform: translateY(25px) scale(0.8); opacity: 0; }
+      20% { transform: translateY(0) scale(1.08); opacity: 1; }
+      80% { transform: translateY(0) scale(1); opacity: 1; }
+      100% { transform: translateY(-20px) scale(0.95); opacity: 0; }
+    }
+    .animate-score-pop {
+      animation: score-pop 3.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
     .team-gps-dot {
       width: 18px;
       height: 18px;
@@ -132,6 +141,15 @@
 
   <!-- Toast Notification -->
   <div id="toast-container" class="fixed bottom-20 right-4 left-4 sm:left-auto sm:w-96 z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+  <!-- Live Score Award Popup Banner for Team -->
+  <div id="score-award-overlay" class="fixed inset-0 z-50 hidden items-center justify-center pointer-events-none p-4">
+    <div id="score-award-card" class="px-7 py-5 rounded-3xl bg-gradient-to-br from-yellow-400 via-amber-500 to-orange-600 text-slate-950 shadow-2xl border-4 border-white text-center max-w-sm">
+      <div class="text-xs font-mono-code font-bold uppercase tracking-widest opacity-85" id="score-award-source">BAN TỔ CHỨC CHẤM ĐIỂM</div>
+      <div class="font-sport text-4xl sm:text-5xl font-extrabold my-1" id="score-award-points">+100 ĐIỂM</div>
+      <div class="text-xs sm:text-sm font-bold" id="score-award-station">Trạm 1: Khởi Nguồn</div>
+    </div>
+  </div>
 
   <!-- Custom Confirm Modal -->
   <div id="confirm-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/80 backdrop-blur-sm p-4">
@@ -293,7 +311,8 @@
             </div>
             <p class="text-xs text-slate-400 mt-0.5">
               <span id="player-display-user">Người chơi</span> •
-              <span data-i18n="progressLabel">Tiến độ:</span> <strong id="player-progress-text" class="text-yellow-400">0/4</strong>
+              <span data-i18n="progressLabel">Tiến độ:</span> <strong id="player-progress-text" class="text-yellow-400">0/4</strong> •
+              <span>Điểm:</span> <strong id="player-total-score" class="text-emerald-400 font-mono-code">0đ</strong>
               <span id="player-penalty-badge" class="hidden ml-1.5 px-1.5 py-0.5 rounded bg-red-500/20 text-red-300 font-mono-code text-[10px]">+0p phạt</span>
             </p>
           </div>
@@ -469,10 +488,11 @@
           <!-- Stage Header -->
           <div class="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-slate-800">
             <div>
-              <div class="flex items-center gap-2 mb-1">
+              <div class="flex items-center gap-2 mb-1 flex-wrap">
                 <span id="stage-badge-num" class="px-2.5 py-0.5 rounded-md bg-yellow-400 text-slate-950 font-sport font-bold text-xs uppercase">TRẠM 1</span>
                 <span id="stage-badge-type" class="px-2.5 py-0.5 rounded-md bg-orange-500/20 text-orange-300 border border-orange-500/30 text-xs font-semibold">Thử thách</span>
-                <span id="stage-pending-badge" class="hidden px-2.5 py-0.5 rounded-md bg-amber-500/20 text-amber-300 border border-amber-500/40 text-xs font-bold">⏳ Đang chờ BTC duyệt</span>
+                <span id="stage-badge-points" class="px-2.5 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-mono-code text-xs font-bold">🏆 Tối đa: 100đ</span>
+                <span id="stage-pending-badge" class="hidden px-2.5 py-0.5 rounded-md bg-amber-500/20 text-amber-300 border border-amber-500/40 text-xs font-bold">⏳ Đang chờ BTC chấm điểm</span>
               </div>
               <h3 id="stage-title-text" class="font-sport text-2xl font-bold text-white">Tên trạm</h3>
               <p id="stage-location-text" class="text-xs text-slate-400 mt-0.5">Địa điểm mục tiêu</p>
@@ -624,15 +644,19 @@
 
             <!-- Stage Visibility Mode Selector -->
             <div class="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
-              <label class="block text-xs font-bold text-slate-300 uppercase">Chế độ hiển thị thử thách cho các đội:</label>
-              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <button type="button" id="mode-btn-sequential" onclick="setAdminDisplayMode('sequential')" class="p-2.5 rounded-xl border text-left transition bg-yellow-400/15 border-yellow-400 text-yellow-300">
-                  <div class="font-bold text-xs">🔒 Từng trạm lần lượt</div>
-                  <div class="text-[11px] text-slate-400 mt-0.5">Hoàn thành trạm trước mới mở trạm sau</div>
+              <label class="block text-xs font-bold text-slate-300 uppercase">Chế độ chấm điểm mặc định toàn chương trình:</label>
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <button type="button" id="verify-btn-auto" onclick="setAdminVerifyMode('auto')" class="p-2.5 rounded-xl border text-left transition bg-emerald-500/15 border-emerald-400 text-emerald-300">
+                  <div class="font-bold text-xs">⚡ Máy tự chấm</div>
+                  <div class="text-[11px] text-slate-400 mt-0.5">Cộng điểm ngay khi đúng GPS/PIN</div>
                 </button>
-                <button type="button" id="mode-btn-all" onclick="setAdminDisplayMode('all')" class="p-2.5 rounded-xl border text-left transition bg-slate-900 border-slate-700 text-slate-300">
-                  <div class="font-bold text-xs">🌐 Hiển thị toàn bộ</div>
-                  <div class="text-[11px] text-slate-400 mt-0.5">Mở tất cả trạm trên bản đồ cùng lúc</div>
+                <button type="button" id="verify-btn-approval" onclick="setAdminVerifyMode('approval')" class="p-2.5 rounded-xl border text-left transition bg-slate-900 border-slate-700 text-slate-300">
+                  <div class="font-bold text-xs">🛡️ BTC chấm thủ công</div>
+                  <div class="text-[11px] text-slate-400 mt-0.5">BTC xem bài nộp & nhập điểm</div>
+                </button>
+                <button type="button" id="verify-btn-hybrid" onclick="setAdminVerifyMode('hybrid')" class="p-2.5 rounded-xl border text-left transition bg-slate-900 border-slate-700 text-slate-300">
+                  <div class="font-bold text-xs">🔀 Kết hợp (Mix)</div>
+                  <div class="text-[11px] text-slate-400 mt-0.5">Máy cộng điểm cứng + BTC chấm thêm</div>
                 </button>
               </div>
             </div>
@@ -1117,6 +1141,9 @@
             locationEn: "Main Square Gate",
             plusCode: "7PH72QXR+FV",
             radius: 100,
+            maxPoints: 100,
+            autoPoints: 100,
+            scoringMode: "inherit", // 'inherit' | 'auto' | 'manual' | 'hybrid'
             passcode: "CAPITAL",
             hintVi: "Dịch từng chữ cái trong 'C A P I T A L' hoặc nhập trực tiếp từ khóa CAPITAL.",
             hintPenaltyMins: 5,
@@ -1134,6 +1161,9 @@
             locationEn: "Central Monument Area",
             plusCode: "7PH72QXS+9M",
             radius: 100,
+            maxPoints: 150,
+            autoPoints: 150,
+            scoringMode: "inherit",
             passcode: "",
             hintVi: "Giữ dây căng đều 4 góc và hạ khối gỗ từ từ theo nhịp đếm của đội trưởng.",
             hintPenaltyMins: 5,
@@ -1151,6 +1181,9 @@
             locationEn: "Central Park Lake",
             plusCode: "7PH72QXT+4P",
             radius: 120,
+            maxPoints: 200,
+            autoPoints: 100,
+            scoringMode: "hybrid",
             passcode: "",
             hintVi: "Nhánh B sẽ nhanh hơn nếu cả đội xếp hàng chuyền tay liên tục không nghỉ.",
             hintPenaltyMins: 5,
@@ -1168,6 +1201,9 @@
             locationEn: "Main Event Stage",
             plusCode: "7PH72QXW+8R",
             radius: 100,
+            maxPoints: 250,
+            autoPoints: 250,
+            scoringMode: "inherit",
             passcode: "",
             hintVi: "Tập hợp đủ 100% thành viên bước lên thảm trước khi bấm nút xác nhận.",
             hintPenaltyMins: 5,
@@ -1205,6 +1241,7 @@
     let isChatPopupOpen = false;
     let activeChatChannel = "global"; // 'global' | 'team'
     let dismissedBroadcastText = "";
+    let lastKnownScoreEventId = localStorage.getItem("ar_last_score_ev") || "";
 
     // ==================== CLOUD SYNC HELPERS ====================
     function sanitizeDocId(name) {
@@ -1266,6 +1303,18 @@
         }
       });
       localStorage.setItem("ar_teams_v4", JSON.stringify(teamsRuntime));
+
+      // Trigger live "+Points" popup if current team received a new score award
+      if (currentSession && teamsRuntime[currentSession.teamName]) {
+        const myTeam = teamsRuntime[currentSession.teamName];
+        const ev = myTeam.lastScoreEvent;
+        if (ev && ev.id && ev.id !== lastKnownScoreEventId) {
+          lastKnownScoreEventId = ev.id;
+          localStorage.setItem("ar_last_score_ev", ev.id);
+          triggerScoreAwardPopup(ev.delta, ev.stationTitle, ev.sourceLabel);
+        }
+      }
+
       renderHubLeaderboard();
       renderAdminLeaderboard();
       renderAdminTeamsRadar();
@@ -1274,6 +1323,28 @@
         renderAdminOverview();
       }
     };
+
+    function triggerScoreAwardPopup(deltaPoints, stationTitle, sourceLabel) {
+      const overlay = document.getElementById("score-award-overlay");
+      const card = document.getElementById("score-award-card");
+      if (!overlay || !card) return;
+      const pts = Number(deltaPoints) || 0;
+      const sign = pts >= 0 ? "+" : "";
+      document.getElementById("score-award-source").textContent = sourceLabel || "CẬP NHẬT ĐIỂM SỐ";
+      document.getElementById("score-award-points").textContent = `${sign}${pts} ĐIỂM`;
+      document.getElementById("score-award-station").textContent = stationTitle || "";
+
+      overlay.classList.remove("hidden");
+      overlay.classList.add("flex");
+      card.classList.remove("animate-score-pop");
+      void card.offsetWidth;
+      card.classList.add("animate-score-pop");
+
+      setTimeout(() => {
+        overlay.classList.add("hidden");
+        overlay.classList.remove("flex");
+      }, 3300);
+    }
 
     window.applyCloudLogsList = function (allLogs) {
       if (!Array.isArray(allLogs)) return;
@@ -1571,6 +1642,8 @@
           completedStageIds: [],
           pendingStageIds: [],
           unlockedHints: [],
+          stageScores: {},
+          totalScore: 0,
           penaltyMinutes: 0,
           startTime: Date.now(),
           finishTime: null,
@@ -1581,9 +1654,24 @@
         if (avatar) teamsRuntime[teamName].avatar = avatar;
         if (!Array.isArray(teamsRuntime[teamName].pendingStageIds)) teamsRuntime[teamName].pendingStageIds = [];
         if (!Array.isArray(teamsRuntime[teamName].unlockedHints)) teamsRuntime[teamName].unlockedHints = [];
+        if (!teamsRuntime[teamName].stageScores || typeof teamsRuntime[teamName].stageScores !== "object") teamsRuntime[teamName].stageScores = {};
+        if (typeof teamsRuntime[teamName].totalScore !== "number") teamsRuntime[teamName].totalScore = 0;
         if (typeof teamsRuntime[teamName].penaltyMinutes !== "number") teamsRuntime[teamName].penaltyMinutes = 0;
       }
       window.pushSingleTeamToCloud(teamName);
+    }
+
+    function recalcTeamTotalScore(tr) {
+      const scores = tr.stageScores || {};
+      tr.totalScore = Object.values(scores).reduce((sum, v) => sum + (Number(v) || 0), 0);
+      return tr.totalScore;
+    }
+
+    function getEffectiveScoringMode(st) {
+      if (st.scoringMode && st.scoringMode !== "inherit") return st.scoringMode;
+      if (appConfig.verifyMode === "approval") return "manual";
+      if (appConfig.verifyMode === "hybrid") return "hybrid";
+      return "auto";
     }
 
     function logoutPlayer() {
@@ -1684,6 +1772,9 @@
       const totalStations = appConfig.stations.length;
       const doneCount = (tr.completedStageIds || []).length;
       document.getElementById("player-progress-text").textContent = `${doneCount}/${totalStations}`;
+      const totalScoreVal = recalcTeamTotalScore(tr);
+      const scoreEl = document.getElementById("player-total-score");
+      if (scoreEl) scoreEl.textContent = `${totalScoreVal}đ`;
 
       const modeBadge = document.getElementById("player-mode-badge");
       modeBadge.textContent = appConfig.displayMode === "all" ? I18N[currentLang].modeAllText : I18N[currentLang].modeSequentialText;
@@ -1802,6 +1893,8 @@
           const loc = currentLang === "vi" ? st.locationVi : st.locationEn;
           const prox = isStationWithinRange(st);
           const canEnter = isDone || isPending || prox.allowed;
+          const maxPts = Number(st.maxPoints) || 100;
+          const earnedPts = (teamData.stageScores && teamData.stageScores[st.id] !== undefined) ? Number(teamData.stageScores[st.id]) : null;
 
           let distBadge = "";
           if (prox.distance !== null) {
@@ -1812,16 +1905,21 @@
             distBadge = `<span class="text-[11px] font-mono-code text-red-400">Chưa có GPS</span>`;
           }
 
+          const scorePill = earnedPts !== null
+            ? `<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono-code text-[10px] font-bold">+${earnedPts}/${maxPts}đ</span>`
+            : `<span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-mono-code text-[10px]">🏆 ${maxPts}đ</span>`;
+
           return `
             <div class="p-3 rounded-xl bg-slate-950/90 border ${
               isDone ? "border-emerald-500/40" : isPending ? "border-amber-400/60" : canEnter ? "border-yellow-400/60" : "border-slate-800"
             } transition flex items-center justify-between gap-2">
               <div class="min-w-0 flex-1">
-                <div class="flex items-center gap-1.5">
+                <div class="flex items-center gap-1.5 flex-wrap">
                   <span class="px-1.5 py-0.5 rounded text-[10px] font-sport font-bold ${isDone ? "bg-emerald-500/20 text-emerald-300" : "bg-yellow-400/20 text-yellow-300"}">
                     #${fullIdx + 1}
                   </span>
                   <h4 class="font-bold text-xs sm:text-sm text-white truncate">${title}</h4>
+                  ${scorePill}
                 </div>
                 <div class="flex flex-wrap items-center gap-2 mt-1 text-[11px] text-slate-400">
                   <span class="font-mono-code text-yellow-400/90">📍 ${st.plusCode}</span>
@@ -1883,6 +1981,8 @@
           teamName: c.teamName,
           color: c.color || "#facc15",
           completedStageIds: [],
+          stageScores: {},
+          totalScore: 0,
           penaltyMinutes: 0,
           startTime: null,
           finishTime: null
@@ -1890,7 +1990,9 @@
       });
       Object.values(teamsRuntime).forEach((tm) => {
         if (tm && tm.teamName) {
-          mapByTeam[tm.teamName] = { ...(mapByTeam[tm.teamName] || {}), ...tm };
+          const merged = { ...(mapByTeam[tm.teamName] || {}), ...tm };
+          recalcTeamTotalScore(merged);
+          mapByTeam[tm.teamName] = merged;
         }
       });
 
@@ -1900,6 +2002,8 @@
       }
 
       const sorted = [...allTeams].sort((a, b) => {
+        const diffScore = (Number(b.totalScore) || 0) - (Number(a.totalScore) || 0);
+        if (diffScore !== 0) return diffScore;
         const diffDone = (b.completedStageIds?.length || 0) - (a.completedStageIds?.length || 0);
         if (diffDone !== 0) return diffDone;
         if (!a.startTime && !b.startTime) return 0;
@@ -1914,6 +2018,7 @@
       return sorted
         .map((tm, idx) => {
           const done = tm.completedStageIds?.length || 0;
+          const pts = Number(tm.totalScore) || 0;
           const pen = Number(tm.penaltyMinutes) || 0;
           const rankIcon = idx === 0 ? "🥇" : idx === 1 ? "🥈" : idx === 2 ? "🥉" : `#${idx + 1}`;
           const isMe = currentSession && currentSession.teamName === tm.teamName;
@@ -1922,7 +2027,7 @@
             ? "Chưa xuất phát"
             : tm.finishTime
             ? `Về đích 🏁 (${formatDurationCompact(elapsedSec)})`
-            : `Đang đua • ${formatDurationCompact(elapsedSec)}${pen > 0 ? ` (+${pen}p)` : ""}`;
+            : `Trạm ${done}/${totalSt} • ${formatDurationCompact(elapsedSec)}${pen > 0 ? ` (+${pen}p)` : ""}`;
           return `
             <div class="px-3 py-2.5 rounded-xl border ${isMe ? "bg-yellow-400/10 border-yellow-400/40" : "bg-slate-950/80 border-slate-800"} flex items-center justify-between gap-2">
               <div class="flex items-center gap-2 min-w-0">
@@ -1933,8 +2038,9 @@
                   <div class="text-[10px] text-slate-400">${statusNote}</div>
                 </div>
               </div>
-              <div class="flex items-center gap-2 flex-shrink-0">
-                <span class="px-2 py-0.5 rounded bg-slate-900 font-mono-code text-xs font-bold text-emerald-400">${done}/${totalSt}</span>
+              <div class="flex items-center gap-1.5 flex-shrink-0">
+                <span class="px-2 py-0.5 rounded bg-yellow-400/15 border border-yellow-400/30 font-mono-code text-xs font-bold text-yellow-300">${pts}đ</span>
+                <span class="px-2 py-0.5 rounded bg-slate-900 font-mono-code text-[11px] font-bold text-emerald-400">${done}/${totalSt}</span>
               </div>
             </div>
           `;
@@ -2263,6 +2369,10 @@
 
       document.getElementById("stage-badge-num").textContent = `${currentLang === "vi" ? "TRẠM" : "STAGE"} ${idx + 1}`;
       document.getElementById("stage-badge-type").textContent = st.type || "Thử thách";
+      const maxPts = Number(st.maxPoints) || 100;
+      const earnedPts = (tr.stageScores && tr.stageScores[st.id] !== undefined) ? Number(tr.stageScores[st.id]) : null;
+      document.getElementById("stage-badge-points").textContent =
+        earnedPts !== null ? `🏆 Đã đạt: ${earnedPts}/${maxPts}đ` : `🏆 Thang điểm: ${maxPts}đ`;
       document.getElementById("stage-pending-badge").classList.toggle("hidden", !isPending || isDone);
       document.getElementById("stage-title-text").textContent = currentLang === "vi" ? st.titleVi : st.titleEn;
       document.getElementById("stage-location-text").textContent = currentLang === "vi" ? st.locationVi : st.locationEn;
@@ -2421,23 +2531,72 @@
 
       const proofLink = document.getElementById("stage-answer-link").value.trim();
       const tr = teamsRuntime[currentSession.teamName];
-      const requiresApproval = appConfig.verifyMode === "approval";
+      const mode = getEffectiveScoringMode(st); // 'auto' | 'manual' | 'hybrid'
+      const maxPts = Number(st.maxPoints) || 100;
+      const autoPts = st.autoPoints !== undefined ? Number(st.autoPoints) : maxPts;
+      const submittedAt = Date.now();
+      const submittedTimeFormatted = new Date(submittedAt).toLocaleTimeString("vi-VN", { hour12: false });
 
-      if (requiresApproval) {
+      if (!tr.stageScores) tr.stageScores = {};
+
+      if (mode === "manual") {
         if (!tr.pendingStageIds) tr.pendingStageIds = [];
         if (!tr.pendingStageIds.includes(st.id) && !tr.completedStageIds.includes(st.id)) {
           tr.pendingStageIds.push(st.id);
         }
-      } else {
+      } else if (mode === "hybrid") {
         if (!tr.completedStageIds.includes(st.id)) {
           tr.completedStageIds.push(st.id);
         }
         if (tr.completedStageIds.length >= appConfig.stations.length && !tr.finishTime) {
-          tr.finishTime = Date.now();
+          tr.finishTime = submittedAt;
+        }
+        const prevPts = Number(tr.stageScores[st.id]) || 0;
+        tr.stageScores[st.id] = autoPts;
+        recalcTeamTotalScore(tr);
+        const delta = autoPts - prevPts;
+        if (delta > 0) {
+          const evId = `auto_${st.id}_${submittedAt}`;
+          tr.lastScoreEvent = {
+            id: evId,
+            delta,
+            stationTitle: `${st.titleVi} (Điểm tự động • Chờ BTC chấm thêm)`,
+            sourceLabel: "⚡ MÁY TỰ CHẤM (MIX)",
+            ts: submittedAt
+          };
+          lastKnownScoreEventId = evId;
+          localStorage.setItem("ar_last_score_ev", evId);
+          triggerScoreAwardPopup(delta, tr.lastScoreEvent.stationTitle, tr.lastScoreEvent.sourceLabel);
+        }
+      } else {
+        // 'auto' mode
+        if (!tr.completedStageIds.includes(st.id)) {
+          tr.completedStageIds.push(st.id);
+        }
+        if (tr.completedStageIds.length >= appConfig.stations.length && !tr.finishTime) {
+          tr.finishTime = submittedAt;
+        }
+        const prevPts = Number(tr.stageScores[st.id]) || 0;
+        tr.stageScores[st.id] = autoPts;
+        recalcTeamTotalScore(tr);
+        const delta = autoPts - prevPts;
+        if (delta > 0) {
+          const evId = `auto_${st.id}_${submittedAt}`;
+          tr.lastScoreEvent = {
+            id: evId,
+            delta,
+            stationTitle: st.titleVi,
+            sourceLabel: "⚡ MÁY TỰ CHẤM TỰ ĐỘNG",
+            ts: submittedAt
+          };
+          lastKnownScoreEventId = evId;
+          localStorage.setItem("ar_last_score_ev", evId);
+          triggerScoreAwardPopup(delta, st.titleVi, tr.lastScoreEvent.sourceLabel);
         }
       }
 
       const currentPCode = playerCurrentGPS ? encodePlusCode(playerCurrentGPS.lat, playerCurrentGPS.lng) : st.plusCode;
+      const logStatus = mode === "manual" ? "pending" : mode === "hybrid" ? "hybrid_pending" : "approved";
       const newLog = {
         teamName: currentSession.teamName,
         captain: currentSession.displayName,
@@ -2447,18 +2606,24 @@
         answerText: answerText || "(Đã check-in trạm)",
         proofLink,
         proofImage: playerProofImgData,
-        status: requiresApproval ? "pending" : "approved",
-        ts: Date.now()
+        scoringMode: mode,
+        maxPoints: maxPts,
+        awardedPoints: mode === "manual" ? 0 : autoPts,
+        status: logStatus,
+        submittedTimeStr: submittedTimeFormatted,
+        ts: submittedAt
       };
       gpsLogs.unshift(newLog);
 
       window.pushSingleTeamToCloud(currentSession.teamName);
       window.pushSingleLogToCloud(newLog);
 
-      if (requiresApproval) {
-        showToast(`⏳ Đã gửi minh chứng ${st.titleVi}! Đang chờ BTC duyệt.`, "info");
+      if (mode === "manual") {
+        showToast(`⏳ Đã lưu mốc nộp bài lúc ${submittedTimeFormatted}! Đang chờ BTC chấm điểm.`, "info");
+      } else if (mode === "hybrid") {
+        showToast(`⚡ Máy tự cộng +${autoPts}đ (lúc ${submittedTimeFormatted})! BTC sẽ chấm phần điểm bổ sung sau.`, "success");
       } else {
-        showToast(`🎉 ${currentSession.teamName} đã hoàn thành ${st.titleVi}!`, "success");
+        showToast(`🎉 Hoàn thành ${st.titleVi} lúc ${submittedTimeFormatted} (+${autoPts} điểm)!`, "success");
       }
       backToMainHub();
     }
@@ -2528,7 +2693,12 @@
       appConfig.verifyMode = mode;
       window.pushCloudConfig();
       renderAdminOverview();
-      showToast(mode === "approval" ? "🛡️ Đã bật chế độ Chờ BTC duyệt bài" : "⚡ Đã bật chế độ Tự động qua trạm", "success");
+      const labels = {
+        approval: "🛡️ Đã bật chế độ BTC chấm thủ công",
+        hybrid: "🔀 Đã bật chế độ Kết hợp (Máy tự chấm + BTC chấm thêm)",
+        auto: "⚡ Đã bật chế độ Máy tự chấm tự động"
+      };
+      showToast(labels[mode] || labels.auto, "success");
     }
 
     function toggleAdminGpsLock(enabled) {
@@ -2586,24 +2756,24 @@
 
       const btnAuto = document.getElementById("verify-btn-auto");
       const btnAppr = document.getElementById("verify-btn-approval");
-      if (appConfig.verifyMode === "approval") {
-        btnAppr.className = "p-2.5 rounded-xl border text-left transition bg-amber-500/15 border-amber-400 text-amber-300";
-        btnAuto.className = "p-2.5 rounded-xl border text-left transition bg-slate-900 border-slate-700 text-slate-300";
-      } else {
-        btnAuto.className = "p-2.5 rounded-xl border text-left transition bg-emerald-500/15 border-emerald-400 text-emerald-300";
-        btnAppr.className = "p-2.5 rounded-xl border text-left transition bg-slate-900 border-slate-700 text-slate-300";
-      }
+      const btnHybrid = document.getElementById("verify-btn-hybrid");
+      const activeCls = "p-2.5 rounded-xl border text-left transition bg-yellow-400/15 border-yellow-400 text-yellow-300";
+      const idleCls = "p-2.5 rounded-xl border text-left transition bg-slate-900 border-slate-700 text-slate-300";
+      if (btnAuto) btnAuto.className = appConfig.verifyMode === "auto" ? activeCls : idleCls;
+      if (btnAppr) btnAppr.className = appConfig.verifyMode === "approval" ? activeCls : idleCls;
+      if (btnHybrid) btnHybrid.className = appConfig.verifyMode === "hybrid" ? activeCls : idleCls;
 
       const list = document.getElementById("admin-teams-list");
       list.innerHTML = appConfig.captainAccounts
         .map((c, idx) => {
           const rt = teamsRuntime[c.teamName];
           const doneCount = rt ? rt.completedStageIds.length : 0;
+          const totalPts = rt ? recalcTeamTotalScore(rt) : 0;
           const pen = rt ? Number(rt.penaltyMinutes) || 0 : 0;
           return `
             <div class="p-3 rounded-xl bg-slate-950 border border-slate-800 flex flex-wrap items-center justify-between gap-2">
               <div>
-                <div class="font-bold text-sm text-white">${c.avatar || "🏁"} ${c.teamName}</div>
+                <div class="font-bold text-sm text-white">${c.avatar || "🏁"} ${c.teamName} <span class="ml-1.5 px-2 py-0.5 rounded bg-yellow-400/20 text-yellow-300 font-mono-code text-xs">${totalPts}đ</span></div>
                 <div class="text-xs font-mono-code text-slate-400">
                   ID: <span class="text-yellow-300">${c.username}</span> | Pass: <span class="text-emerald-300">${c.password}</span> • Tiến độ: <strong>${doneCount}/${appConfig.stations.length}</strong> ${pen > 0 ? `<span class="text-red-400">(+${pen}p phạt)</span>` : ""}
                 </div>
@@ -2684,24 +2854,55 @@
     function adminApproveSubmission(logIdx) {
       const lg = gpsLogs[logIdx];
       if (!lg) return;
+      const inputEl = document.getElementById(`admin-score-input-${logIdx}`);
+      const maxPts = Number(lg.maxPoints) || 100;
+      const scoreVal = inputEl ? Number(inputEl.value) : maxPts;
+      if (Number.isNaN(scoreVal) || scoreVal < 0) {
+        showToast("⚠️ Vui lòng nhập số điểm hợp lệ (>= 0)!", "error");
+        return;
+      }
+
       ensureTeamRuntime(lg.teamName);
       const tr = teamsRuntime[lg.teamName];
       const st = appConfig.stations.find((s) => s.id === lg.stageId || s.titleVi === lg.stageTitle);
+      const stId = st ? st.id : lg.stageId;
+
+      if (!tr.stageScores) tr.stageScores = {};
+      const prevStageScore = Number(tr.stageScores[stId]) || 0;
+      tr.stageScores[stId] = scoreVal;
+      recalcTeamTotalScore(tr);
+
+      const delta = scoreVal - prevStageScore;
+      tr.lastScoreEvent = {
+        id: `btc_${stId}_${Date.now()}`,
+        delta: delta !== 0 ? delta : scoreVal,
+        stationTitle: `${lg.stageTitle} (Tổng trạm: ${scoreVal}/${maxPts}đ)`,
+        sourceLabel: "🛡️ BAN TỔ CHỨC CHẤM ĐIỂM",
+        ts: Date.now()
+      };
+
       if (st) {
         if (!tr.completedStageIds.includes(st.id)) tr.completedStageIds.push(st.id);
         tr.pendingStageIds = (tr.pendingStageIds || []).filter((id) => id !== st.id);
         if (tr.completedStageIds.length >= appConfig.stations.length && !tr.finishTime) tr.finishTime = Date.now();
-        window.pushSingleTeamToCloud(lg.teamName);
       }
+      window.pushSingleTeamToCloud(lg.teamName);
+
       lg.status = "approved";
+      lg.awardedPoints = scoreVal;
+      lg.gradedAt = Date.now();
       localStorage.setItem("ar_logs_v4", JSON.stringify(gpsLogs));
       if (lg.id && window.fbState && window.fbState.ready) {
         const { db, doc, updateDoc } = window.fbState;
-        updateDoc(doc(db, "artifacts", "amazing-race-2026-live", "public", "data", "gpsLogs", lg.id), { status: "approved" }).catch(() => {});
+        updateDoc(doc(db, "artifacts", "amazing-race-2026-live", "public", "data", "gpsLogs", lg.id), {
+          status: "approved",
+          awardedPoints: scoreVal,
+          gradedAt: lg.gradedAt
+        }).catch(() => {});
       }
       renderAdminLogs();
       renderAdminOverview();
-      showToast(`✅ Đã duyệt bài nộp của ${lg.teamName}!`, "success");
+      showToast(`✅ Đã chấm ${scoreVal}/${maxPts} điểm cho ${lg.teamName}!`, "success");
     }
 
     function adminRejectSubmission(logIdx) {
@@ -2749,6 +2950,26 @@
               <div>
                 <label class="block text-[11px] text-slate-400 mb-1">Bán kính mở trạm (mét)</label>
                 <input type="number" min="10" max="5000" value="${Number(st.radius) || 100}" onchange="updateStationField(${idx}, 'radius', Number(this.value) || 100)" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-sky-500/40 font-mono-code text-xs text-sky-300" />
+              </div>
+            </div>
+            <!-- Scoring Scale & Mode per Stage -->
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 p-2.5 rounded-xl bg-slate-950/80 border border-yellow-500/25">
+              <div>
+                <label class="block text-[11px] text-yellow-300 font-semibold mb-1">🏆 Thang điểm tối đa màn chơi</label>
+                <input type="number" min="0" max="10000" value="${Number(st.maxPoints) || 100}" onchange="updateStationField(${idx}, 'maxPoints', Number(this.value) || 0)" class="w-full px-3 py-2 rounded-lg bg-slate-900 border border-yellow-500/40 font-mono-code text-xs text-yellow-300 font-bold" />
+              </div>
+              <div>
+                <label class="block text-[11px] text-emerald-300 font-semibold mb-1">⚡ Điểm tự động cộng khi hoàn thành</label>
+                <input type="number" min="0" max="10000" value="${st.autoPoints !== undefined ? Number(st.autoPoints) : (Number(st.maxPoints) || 100)}" onchange="updateStationField(${idx}, 'autoPoints', Number(this.value) || 0)" class="w-full px-3 py-2 rounded-lg bg-slate-900 border border-emerald-500/40 font-mono-code text-xs text-emerald-300" />
+              </div>
+              <div>
+                <label class="block text-[11px] text-sky-300 font-semibold mb-1">⚖️ Chế độ chấm điểm trạm này</label>
+                <select onchange="updateStationField(${idx}, 'scoringMode', this.value)" class="w-full px-3 py-2 rounded-lg bg-slate-900 border border-sky-500/40 text-xs text-white">
+                  <option value="inherit" ${(st.scoringMode || "inherit") === "inherit" ? "selected" : ""}>Theo cài đặt chung BTC</option>
+                  <option value="auto" ${st.scoringMode === "auto" ? "selected" : ""}>⚡ Máy tự chấm tự động</option>
+                  <option value="manual" ${st.scoringMode === "manual" ? "selected" : ""}>🛡️ BTC chấm thủ công</option>
+                  <option value="hybrid" ${st.scoringMode === "hybrid" ? "selected" : ""}>🔀 Kết hợp (Máy + BTC chấm thêm)</option>
+                </select>
               </div>
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
@@ -2817,6 +3038,9 @@
         locationEn: "Station Location",
         plusCode: "7PH72QXR+FV",
         radius: 120,
+        maxPoints: 100,
+        autoPoints: 100,
+        scoringMode: "inherit",
         passcode: "",
         hintVi: "",
         hintPenaltyMins: 5,
@@ -2852,30 +3076,49 @@
       box.innerHTML = gpsLogs
         .map((lg, idx) => {
           const isPending = lg.status === "pending";
+          const isHybridPending = lg.status === "hybrid_pending";
           const isRejected = lg.status === "rejected";
+          const stRef = appConfig.stations.find((s) => s.id === lg.stageId || s.titleVi === lg.stageTitle);
+          const maxPts = Number(lg.maxPoints) || Number(stRef?.maxPoints) || 100;
+          const currentAwarded = lg.awardedPoints !== undefined ? Number(lg.awardedPoints) : (isPending ? maxPts : 0);
+          const submitClock = lg.submittedTimeStr || new Date(lg.ts).toLocaleTimeString("vi-VN", { hour12: false });
+
           const statusBadge = isPending
-            ? `<span class="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[11px] font-bold">⏳ Chờ duyệt</span>`
+            ? `<span class="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[11px] font-bold">⏳ Chờ BTC chấm điểm</span>`
+            : isHybridPending
+            ? `<span class="px-2 py-0.5 rounded bg-purple-500/20 text-purple-300 text-[11px] font-bold">🔀 Máy đã cộng ${currentAwarded}đ • Chờ chấm thêm</span>`
             : isRejected
             ? `<span class="px-2 py-0.5 rounded bg-red-500/20 text-red-300 text-[11px] font-bold">❌ Từ chối</span>`
-            : `<span class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[11px] font-bold">✅ Đã duyệt</span>`;
+            : `<span class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[11px] font-bold">✅ Đã chấm: ${currentAwarded}/${maxPts}đ</span>`;
 
           return `
-            <div class="p-3.5 rounded-xl bg-slate-950 border ${isPending ? "border-amber-500/50" : "border-slate-800"} space-y-2">
+            <div class="p-3.5 rounded-xl bg-slate-950 border ${isPending || isHybridPending ? "border-amber-500/50" : "border-slate-800"} space-y-2.5">
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="flex items-center gap-2">
+                <div class="flex items-center gap-2 flex-wrap">
                   <span class="font-bold text-sm text-yellow-400">${escapeHtml(lg.teamName)} — ${escapeHtml(lg.stageTitle)}</span>
                   ${statusBadge}
                 </div>
-                <span class="font-mono-code text-xs text-sky-400">📍 ${lg.plusCode} • ${new Date(lg.ts).toLocaleTimeString()}</span>
+                <div class="text-right font-mono-code text-[11px]">
+                  <span class="text-sky-400">📍 ${lg.plusCode}</span> •
+                  <span class="text-emerald-300 font-bold" title="Mốc thời gian đội bấm Submit">🕒 Nộp lúc: ${submitClock}</span>
+                </div>
               </div>
               <p class="text-xs text-slate-200">💬 <strong>Đáp án/Tin nhắn:</strong> ${escapeHtml(lg.answerText)}</p>
               ${lg.proofLink ? `<p class="text-xs"><a href="${escapeHtml(lg.proofLink)}" target="_blank" class="text-emerald-400 underline">🔗 Link minh chứng đính kèm ↗</a></p>` : ""}
               ${lg.proofImage ? `<img src="${lg.proofImage}" class="max-h-40 rounded-lg border border-slate-700 mt-1" />` : ""}
               ${
-                isPending
-                  ? `<div class="flex gap-2 pt-1">
-                      <button onclick="adminApproveSubmission(${idx})" class="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs">✅ Duyệt Qua Trạm</button>
-                      <button onclick="adminRejectSubmission(${idx})" class="px-3 py-1.5 rounded-lg bg-red-500/20 hover:bg-red-500/30 text-red-300 font-bold text-xs">❌ Yêu Cầu Làm Lại</button>
+                !isRejected
+                  ? `<div class="flex flex-wrap items-center gap-2 pt-1.5 border-t border-slate-800/80">
+                      <label class="text-[11px] text-slate-400 font-semibold">Điểm chấm (Thang ${maxPts}đ):</label>
+                      <input id="admin-score-input-${idx}" type="number" min="0" max="10000" value="${currentAwarded}" class="w-24 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-yellow-500/40 font-mono-code text-xs font-bold text-yellow-300" />
+                      <button onclick="adminApproveSubmission(${idx})" class="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs">
+                        ${isPending || isHybridPending ? "✅ Chấm Điểm & Duyệt" : "🔄 Cập Nhật Điểm"}
+                      </button>
+                      ${
+                        isPending
+                          ? `<button onclick="adminRejectSubmission(${idx})" class="px-3 py-1.5 rounded-lg bg-red-500/20 hover:bg-red-500/30 text-red-300 font-bold text-xs">❌ Yêu Cầu Làm Lại</button>`
+                          : ""
+                      }
                     </div>`
                   : ""
               }
@@ -2886,13 +3129,19 @@
     }
 
     function exportResultsCSV() {
-      const rows = [["Hang", "Ten Doi", "So Tram Hoan Thanh", "Tong So Tram", "Phut Phat", "Trang Thai"]];
+      const rows = [["Hang", "Ten Doi", "Tong Diem", "So Tram Hoan Thanh", "Tong So Tram", "Phut Phat", "Trang Thai"]];
       const allTeams = Object.values(teamsRuntime);
-      allTeams.sort((a, b) => (b.completedStageIds?.length || 0) - (a.completedStageIds?.length || 0));
+      allTeams.forEach((t) => recalcTeamTotalScore(t));
+      allTeams.sort((a, b) => {
+        const diffPts = (Number(b.totalScore) || 0) - (Number(a.totalScore) || 0);
+        if (diffPts !== 0) return diffPts;
+        return (b.completedStageIds?.length || 0) - (a.completedStageIds?.length || 0);
+      });
       allTeams.forEach((tm, idx) => {
         rows.push([
           idx + 1,
           `"${tm.teamName}"`,
+          Number(tm.totalScore) || 0,
           tm.completedStageIds?.length || 0,
           appConfig.stations.length,
           Number(tm.penaltyMinutes) || 0,
