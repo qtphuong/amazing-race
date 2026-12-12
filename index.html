@@ -743,153 +743,154 @@
     let gpsWatchId = null;
     let gpsBlockedByIframe = false;
     let hasLiveSatelliteGps = false;
+    const isAppleSafari = /^((?!chrome|android).)*safari/i.test(navigator.userAgent);
 
     // =========================================================
     // 1B. KÊNH ĐỒNG BỘ REALTIME ĐA THIẾT BỊ TỰ ĐỘNG (0 CẤU HÌNH)
     // =========================================================
-    const CLIENT_NODE_ID = 'node_' + Math.random().toString(36).slice(2, 10);
-    let activeCloudTopic = '';
-    let cloudEventSource = null;
-    let lastCloudPushAt = 0;
+    const NTFY_BASE_URL = 'https://ntfy.sh';
+    let lastCloudSyncTime = 0;
 
-    function getCloudTopicForCode(code) {
-      const cleanCode = String(code || 'RACE2026').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-      const hostSlug = (window.location.hostname || 'local').replace(/[^a-zA-Z0-9]/g, '').slice(0, 16);
-      return `ar_live_${hostSlug}_${cleanCode}`;
+    function getSyncTopicName() {
+      const code = (appState.config.eventCode || 'RACE2026').replace(/[^a-zA-Z0-9_-]/g, '').toUpperCase();
+      return `amazing_race_live_${code}`;
     }
 
-    function setCloudSyncIndicator(online) {
-      const pill = document.getElementById('cloud-sync-pill');
-      if (pill) {
-        pill.textContent = online ? '🟢 Live' : '🟡 Local';
-        pill.className = online
-          ? 'px-2 py-1 rounded-xl bg-emerald-500/15 text-emerald-700 text-[10px] font-black'
-          : 'px-2 py-1 rounded-xl bg-amber-500/15 text-amber-700 text-[10px] font-black';
-      }
-    }
-
-    function broadcastCloudPacket(packet) {
-      const topic = getCloudTopicForCode(appState.config.eventCode);
-      const payload = JSON.stringify({
-        senderNode: CLIENT_NODE_ID,
-        ts: Date.now(),
-        ...packet
-      });
-      fetch(`https://ntfy.sh/${topic}`, {
-        method: 'POST',
-        body: payload
-      }).then(() => setCloudSyncIndicator(true)).catch(() => setCloudSyncIndicator(false));
-    }
-
-    function connectRealtimeCloudChannel(forceReconnect = false) {
-      const topic = getCloudTopicForCode(appState.config.eventCode);
-      if (!forceReconnect && activeCloudTopic === topic && cloudEventSource) return;
-      if (cloudEventSource) {
-        try { cloudEventSource.close(); } catch (_) {}
-        cloudEventSource = null;
-      }
-      activeCloudTopic = topic;
-
+    function pushStateToCloud(reason = 'update') {
       try {
-        const es = new EventSource(`https://ntfy.sh/${topic}/sse?since=30m`);
-        cloudEventSource = es;
-        es.onopen = () => setCloudSyncIndicator(true);
-        es.onmessage = (ev) => {
-          try {
-            const wrapper = JSON.parse(ev.data);
-            if (!wrapper || wrapper.event !== 'message' || !wrapper.message) return;
-            const msg = JSON.parse(wrapper.message);
-            if (!msg || msg.senderNode === CLIENT_NODE_ID) return;
-            handleIncomingCloudPacket(msg);
-          } catch (_) {}
-        };
-        es.onerror = () => setCloudSyncIndicator(false);
-      } catch (_) {
-        setCloudSyncIndicator(false);
-      }
+        localStorage.setItem('amazing_race_state_v4', JSON.stringify(appState));
+      } catch (e) {}
+
+      const payload = {
+        ts: Date.now(),
+        reason,
+        config: appState.config,
+        teams: appState.teams,
+        stations: appState.stations,
+        submissions: appState.submissions,
+        chatMessages: appState.chatMessages.slice(-40)
+      };
+
+      fetch(`${NTFY_BASE_URL}/${getSyncTopicName()}`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+        headers: { 'Title': 'sync' }
+      }).catch(() => {});
     }
 
-    function handleIncomingCloudPacket(msg) {
-      if (msg.type === 'gps_ping' && msg.teamId && msg.member) {
-        const team = appState.teams.find(t => t.id === msg.teamId);
-        if (team) {
-          if (!team.gpsMembers || typeof team.gpsMembers !== 'object') team.gpsMembers = {};
-          const existing = team.gpsMembers[msg.member.memberId];
-          if (!existing || (msg.member.updatedAt || 0) >= (existing.updatedAt || 0)) {
-            team.gpsMembers[msg.member.memberId] = msg.member;
-            persistAppState();
-            if (currentSession) refreshPlayerHub();
-            if (!document.getElementById('btc-tab-3').classList.contains('hidden')) renderBtcRadarMap();
-          }
-        }
-      } else if (msg.type === 'chat_msg' && msg.chat) {
-        if (!appState.chatMessages.some(m => m.id === msg.chat.id)) {
-          appState.chatMessages.push(msg.chat);
-          persistAppState();
-          renderChatMessages();
-          const dot = document.getElementById('chat-unread-dot');
-          if (dot && document.getElementById('modal-chat').classList.contains('hidden')) {
-            dot.classList.remove('hidden');
-          }
-        }
-      } else if (msg.type === 'submission_new' && msg.submission) {
-        if (!appState.submissions.some(s => s.id === msg.submission.id)) {
-          appState.submissions.unshift(msg.submission);
-          persistAppState();
-          if (!document.getElementById('btc-tab-3').classList.contains('hidden')) renderBtcSubmissionsList();
-          showToast(`📨 Đội ${msg.submission.teamName} vừa nộp bài ${msg.submission.stationTitle}!`, 'info');
-        }
-      } else if (msg.type === 'full_state_sync' && msg.state) {
-        // Giữ lại tọa độ GPS mới nhất của từng thành viên khi đồng bộ trạng thái
-        const mergedGpsByTeam = {};
-        appState.teams.forEach(t => { mergedGpsByTeam[t.id] = { ...(t.gpsMembers || {}) }; });
-        (msg.state.teams || []).forEach(t => {
-          const localMap = mergedGpsByTeam[t.id] || {};
-          const remoteMap = t.gpsMembers || {};
-          Object.keys(remoteMap).forEach(mid => {
-            if (!localMap[mid] || (remoteMap[mid].updatedAt || 0) >= (localMap[mid].updatedAt || 0)) {
-              localMap[mid] = remoteMap[mid];
+    function startCloudRealtimeListener() {
+      const topic = getSyncTopicName();
+      const pollOnce = () => {
+        fetch(`${NTFY_BASE_URL}/${topic}/json?poll=1&since=30s`)
+          .then(res => res.text())
+          .then(text => {
+            if (!text) return;
+            const lines = text.trim().split('\n');
+            for (const line of lines) {
+              try {
+                const evt = JSON.parse(line);
+                if (!evt.message) continue;
+                const incoming = JSON.parse(evt.message);
+                if (incoming && incoming.ts && incoming.ts > lastCloudSyncTime) {
+                  lastCloudSyncTime = incoming.ts;
+                  mergeIncomingCloudState(incoming);
+                }
+              } catch (e) {}
             }
-          });
-          t.gpsMembers = localMap;
-        });
+          })
+          .catch(() => {});
+      };
+      pollOnce();
+      setInterval(pollOnce, 4000);
+    }
 
-        appState = {
-          ...appState,
-          ...msg.state
-        };
-        persistAppState();
-        applyBrandingToHeader();
-        applyAdaptiveTheme();
-        if (currentSession) refreshPlayerHub();
-        if (!document.getElementById('btc-tab-3').classList.contains('hidden')) {
-          renderBtcRadarMap();
-          renderBtcSubmissionsList();
-        }
+    function mergeIncomingCloudState(incoming) {
+      if (incoming.config) appState.config = { ...appState.config, ...incoming.config };
+      if (Array.isArray(incoming.stations) && incoming.stations.length) appState.stations = incoming.stations;
+      if (Array.isArray(incoming.submissions)) appState.submissions = incoming.submissions;
+      if (Array.isArray(incoming.chatMessages)) appState.chatMessages = incoming.chatMessages;
+      if (Array.isArray(incoming.teams)) {
+        incoming.teams.forEach(inTeam => {
+          const localTeam = appState.teams.find(t => t.id === inTeam.id);
+          if (localTeam) {
+            localTeam.score = Math.max(localTeam.score || 0, inTeam.score || 0);
+            localTeam.completedStations = Array.from(new Set([...(localTeam.completedStations || []), ...(inTeam.completedStations || [])]));
+            localTeam.yieldUntil = Math.max(localTeam.yieldUntil || 0, inTeam.yieldUntil || 0);
+            if (inTeam.uturnStationId) localTeam.uturnStationId = inTeam.uturnStationId;
+            localTeam.gpsMembers = { ...(localTeam.gpsMembers || {}), ...(inTeam.gpsMembers || {}) };
+          } else {
+            appState.teams.push(inTeam);
+          }
+        });
+      }
+      refreshCurrentVisibleView();
+    }
+
+    function refreshCurrentVisibleView() {
+      applyBrandingAndLogo();
+      if (!document.getElementById('player-hub-view').classList.contains('hidden')) {
+        refreshPlayerHub();
+      }
+      if (!document.getElementById('btc-admin-view').classList.contains('hidden')) {
+        renderBtcRadarMap();
+        renderBtcSubmissionsList();
       }
     }
 
     // =========================================================
-    // 2. GIAO DIỆN SÁNG/TỐI TỰ ĐỘNG, NGÔN NGỮ & LỆNH MỞ BTC KÍN
+    // 2. GIAO DIỆN, NGÔN NGỮ & CHẾ ĐỘ SÁNG/TỐI TỰ ĐỘNG
     // =========================================================
-    function applyAdaptiveTheme() {
-      const hour = new Date().getHours();
-      const ns = Number(appState.config.nightStart ?? 18);
-      const ne = Number(appState.config.nightEnd ?? 6);
-      const isNight = ns > ne ? (hour >= ns || hour < ne) : (hour >= ns && hour < ne);
-      const useDark = themeMode === 'dark' || (themeMode === 'auto' && isNight);
-      document.body.classList.toggle('theme-dark', useDark);
+    function showToast(msg, type = 'info') {
+      const container = document.getElementById('toast-container');
+      if (!container) return;
+      const el = document.createElement('div');
+      const colors = {
+        success: 'bg-emerald-600 text-white',
+        error: 'bg-rose-600 text-white',
+        warn: 'bg-amber-500 text-white',
+        info: 'bg-slate-900 text-white'
+      };
+      el.className = `${colors[type] || colors.info} px-4 py-2.5 rounded-2xl shadow-xl text-xs font-extrabold text-center transition-all`;
+      el.textContent = msg;
+      container.appendChild(el);
+      setTimeout(() => {
+        el.style.opacity = '0';
+        setTimeout(() => el.remove(), 300);
+      }, 2800);
+    }
 
+    function triggerFloatingScoreToast(points) {
+      const layer = document.getElementById('score-burst-layer');
+      if (!layer) return;
+      const badge = document.createElement('div');
+      badge.className = 'score-pop-toast px-5 py-2.5 rounded-full bg-gradient-to-r from-amber-500 to-orange-600 text-white font-black text-lg shadow-2xl';
+      badge.textContent = `+${points} ĐIỂM 🏆`;
+      layer.appendChild(badge);
+      setTimeout(() => badge.remove(), 2700);
+    }
+
+    function applyThemeAutomatically() {
       const btn = document.getElementById('btn-theme-toggle');
-      if (btn) {
-        btn.textContent = themeMode === 'auto' ? (useDark ? '🕒 🌙' : '🕒 ☀️') : (useDark ? '🌙' : '☀️');
+      let isDark = false;
+      if (themeMode === 'dark') {
+        isDark = true;
+        if (btn) btn.textContent = '🌙';
+      } else if (themeMode === 'light') {
+        isDark = false;
+        if (btn) btn.textContent = '☀️';
+      } else {
+        const hour = new Date().getHours();
+        const start = Number(appState.config.nightStart ?? 18);
+        const end = Number(appState.config.nightEnd ?? 6);
+        isDark = start > end ? (hour >= start || hour < end) : (hour >= start && hour < end);
+        if (btn) btn.textContent = isDark ? '🕒 🌙' : '🕒 ☀️';
       }
+      document.body.classList.toggle('theme-dark', isDark);
     }
 
     function cycleThemeMode() {
       themeMode = themeMode === 'auto' ? 'light' : (themeMode === 'light' ? 'dark' : 'auto');
-      applyAdaptiveTheme();
-      showToast(`Giao diện: ${themeMode === 'auto' ? 'Tự động theo giờ' : (themeMode === 'light' ? 'Ban ngày (Sáng)' : 'Ban đêm (Tối)')}`, 'info');
+      applyThemeAutomatically();
     }
 
     function toggleLanguage() {
@@ -898,119 +899,66 @@
       showToast(currentLang === 'vi' ? 'Đã chuyển sang Tiếng Việt' : 'Switched to English', 'info');
     }
 
-    function applyBrandingToHeader() {
-      const name = appState.config.eventName || 'AMAZING RACE 2026';
-      const logo = appState.config.logoValue || '🏁';
-      document.getElementById('header-event-title').textContent = name;
-      document.getElementById('welcome-event-name').textContent = name;
-      document.getElementById('intro-event-name').textContent = name;
+    function applyBrandingAndLogo() {
+      const title = appState.config.eventName || 'AMAZING RACE 2026';
+      document.getElementById('header-event-title').textContent = title;
+      document.getElementById('welcome-event-name').textContent = title;
+      document.getElementById('intro-event-name').textContent = title;
 
-      const renderLogo = (el) => {
-        if (!el) return;
-        if (logo.startsWith('http') || logo.startsWith('data:image')) {
-          el.innerHTML = `<img src="${logo}" alt="Logo" class="w-full h-full object-cover" />`;
-        } else {
-          el.textContent = logo;
-        }
-      };
-      renderLogo(document.getElementById('header-logo-render'));
-      renderLogo(document.getElementById('welcome-logo-box'));
+      const logoVal = (appState.config.logoValue || '🏁').trim();
+      const isImg = logoVal.startsWith('http') || logoVal.startsWith('data:image');
+      const html = isImg
+        ? `<img src="${logoVal}" alt="Logo" class="w-full h-full object-cover" />`
+        : logoVal;
+      document.getElementById('header-logo-render').innerHTML = html;
+      document.getElementById('welcome-logo-box').innerHTML = html;
     }
 
-    function initSecretBtcTriggers() {
-      const logoBox = document.getElementById('nav-logo-box');
-      if (!logoBox) return;
-      let tapCount = 0;
-      let tapTimer = null;
-      let holdTimer = null;
-
-      logoBox.addEventListener('click', () => {
-        tapCount++;
-        clearTimeout(tapTimer);
-        tapTimer = setTimeout(() => { tapCount = 0; }, 1500);
-        if (tapCount >= 5) {
-          tapCount = 0;
-          openBtcAuthModal();
-        }
-      });
-
-      const startHold = () => {
-        clearTimeout(holdTimer);
-        holdTimer = setTimeout(() => openBtcAuthModal(), 2800);
-      };
-      const cancelHold = () => {
-        clearTimeout(holdTimer);
-        holdTimer = null;
-      };
-      logoBox.addEventListener('mousedown', startHold);
-      logoBox.addEventListener('mouseup', cancelHold);
-      logoBox.addEventListener('mouseleave', cancelHold);
-      logoBox.addEventListener('touchstart', startHold, { passive: true });
-      logoBox.addEventListener('touchend', cancelHold);
-      logoBox.addEventListener('touchcancel', cancelHold);
-
-      document.addEventListener('keydown', (e) => {
-        if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'b') {
-          e.preventDefault();
-          openBtcAuthModal();
-        }
-      });
-
-      const params = new URLSearchParams(window.location.search);
-      if (params.get('btc') === '1' || window.location.hash === '#btc') {
-        setTimeout(() => openBtcAuthModal(), 300);
-      }
-      if (params.get('code')) {
-        const codeEl = document.getElementById('input-event-code');
-        if (codeEl) codeEl.value = params.get('code').toUpperCase();
-      }
-    }
-
-    function openBtcAuthModal() {
-      document.getElementById('input-btc-password').value = '';
-      openModal('modal-btc-login');
-    }
-
-    function verifyBtcPassword() {
-      const val = document.getElementById('input-btc-password').value.trim();
-      if (val === appState.config.btcPassword) {
-        closeModal('modal-btc-login');
-        openBtcAdminView();
-        showToast('🛡️ Chào mừng Ban Tổ Chức!', 'success');
-      } else {
-        showToast('❌ Sai mật khẩu quản trị BTC!', 'error');
-      }
-    }
-
-    // =========================================================
-    // 3. LUỒNG THAM GIA 4 BƯỚC CỦA ĐỘI CHƠI
-    // =========================================================
     function showStep(stepId) {
       ['step-event-code', 'step-login', 'step-intro', 'player-hub-view', 'btc-admin-view'].forEach(id => {
         const el = document.getElementById(id);
-        if (el) el.classList.toggle('hidden', id !== stepId);
+        if (el) el.classList.add('hidden');
       });
+      const target = document.getElementById(stepId);
+      if (target) target.classList.remove('hidden');
     }
 
+    function openModal(id) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.classList.remove('hidden');
+      el.classList.add('flex');
+    }
+
+    function closeModal(id) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.classList.add('hidden');
+      el.classList.remove('flex');
+    }
+
+    // =========================================================
+    // 3. LUỒNG ĐĂNG NHẬP 4 BƯỚC CỦA NGƯỜI CHƠI
+    // =========================================================
     function verifyEventCode() {
-      const code = document.getElementById('input-event-code').value.trim().toUpperCase();
-      if (!code) {
-        showToast('⚠️ Vui lòng nhập mã chương trình!', 'error');
+      const entered = (document.getElementById('input-event-code').value || '').trim().toUpperCase();
+      const expected = (appState.config.eventCode || 'RACE2026').trim().toUpperCase();
+      if (!entered) {
+        showToast('Vui lòng nhập mã chương trình!', 'warn');
         return;
       }
-      if (code !== appState.config.eventCode.toUpperCase()) {
+      if (entered !== expected) {
         showToast('❌ Mã chương trình không chính xác!', 'error');
         return;
       }
-      connectRealtimeCloudChannel(false);
-      document.getElementById('badge-verified-code').textContent = `MÃ: ${code}`;
-      populateTeamSelect();
+      document.getElementById('badge-verified-code').textContent = `MÃ: ${expected}`;
+      populateLoginTeamsDropdown();
       showStep('step-login');
     }
 
-    function populateTeamSelect() {
-      const sel = document.getElementById('select-login-team');
-      sel.innerHTML = appState.teams.map(t => `<option value="${t.id}">${t.name}</option>`).join('');
+    function populateLoginTeamsDropdown() {
+      const select = document.getElementById('select-login-team');
+      select.innerHTML = appState.teams.map(t => `<option value="${t.id}">${t.name}</option>`).join('');
     }
 
     function selectLoginRole(role) {
@@ -1032,33 +980,38 @@
 
     function submitPlayerLogin() {
       const teamId = document.getElementById('select-login-team').value;
-      const playerName = document.getElementById('input-player-name').value.trim();
+      const playerName = (document.getElementById('input-player-name').value || '').trim();
+      const pass = (document.getElementById('input-team-password').value || '').trim();
       const team = appState.teams.find(t => t.id === teamId);
-      if (!team) return;
-      if (!playerName) {
-        showToast('⚠️ Vui lòng nhập họ tên của bạn!', 'error');
+
+      if (!team) {
+        showToast('Vui lòng chọn đội thi!', 'warn');
         return;
       }
-      if (selectedLoginRole === 'captain') {
-        const pass = document.getElementById('input-team-password').value.trim();
-        if (pass !== team.captainPass) {
-          showToast('❌ Mật khẩu Đội trưởng không đúng!', 'error');
-          return;
-        }
+      if (!playerName) {
+        showToast('Vui lòng nhập họ và tên của bạn!', 'warn');
+        return;
+      }
+      if (selectedLoginRole === 'captain' && pass !== team.captainPass) {
+        showToast('❌ Mật khẩu Đội trưởng không đúng!', 'error');
+        return;
       }
 
+      const memberId = `${teamId}_${selectedLoginRole}_${playerName.toLowerCase().replace(/\s+/g, '_')}`;
       currentSession = {
         teamId: team.id,
         role: selectedLoginRole,
         playerName,
-        memberId: 'mem_' + Math.random().toString(36).slice(2, 9)
+        memberId
       };
 
       document.getElementById('btn-logout').classList.remove('hidden');
       document.getElementById('header-team-badge').textContent = `${team.name} • ${selectedLoginRole === 'captain' ? '👑 Đội trưởng' : '🏃 Thành viên'}`;
       document.getElementById('intro-content-box').textContent = appState.config.introText;
       showStep('step-intro');
-      autoAcquireGpsSilently();
+
+      // Gọi trực tiếp trong sự kiện click của người dùng để iOS Safari luôn hiện popup hỏi quyền GPS
+      requestExplicitGpsPermission(false, true);
     }
 
     function enterRaceMapHub() {
@@ -1069,20 +1022,18 @@
     }
 
     function logoutPlayer() {
-      currentSession = null;
       if (gpsWatchId !== null && 'geolocation' in navigator) {
-        try { navigator.geolocation.clearWatch(gpsWatchId); } catch (_) {}
+        navigator.geolocation.clearWatch(gpsWatchId);
         gpsWatchId = null;
       }
-      myCurrentGps = null;
-      hasLiveSatelliteGps = false;
+      currentSession = null;
       document.getElementById('btn-logout').classList.add('hidden');
       document.getElementById('header-team-badge').textContent = 'Hệ thống điều hành chặng đua';
       showStep('step-event-code');
     }
 
     // =========================================================
-    // 4. ĐỒNG BỘ GPS LIÊN TỤC LÊN MÁY CHỦ REALTIME
+    // 4. ĐỊNH VỊ GPS VỆ TINH REALTIME & TỐI ƯU CHO SAFARI
     // =========================================================
     function getEventCenterCoords() {
       return {
@@ -1091,81 +1042,36 @@
       };
     }
 
-    function updateMemberGpsRecord(lat, lng, accuracy, source) {
-      if (typeof lat !== 'number' || typeof lng !== 'number' || Number.isNaN(lat) || Number.isNaN(lng)) return;
-      myCurrentGps = { lat, lng, accuracy, source };
+    function updateMemberGpsRecord(lat, lng, accuracy, statusNote) {
+      myCurrentGps = { lat, lng, accuracy, statusNote, updatedAt: Date.now() };
       if (!currentSession) return;
       const team = appState.teams.find(t => t.id === currentSession.teamId);
       if (!team) return;
-      if (!team.gpsMembers || typeof team.gpsMembers !== 'object') team.gpsMembers = {};
-
-      const memberRecord = {
-        memberId: currentSession.memberId,
+      if (!team.gpsMembers) team.gpsMembers = {};
+      team.gpsMembers[currentSession.memberId] = {
         name: currentSession.playerName,
         role: currentSession.role,
         lat,
         lng,
         accuracy,
-        source,
+        statusNote,
         updatedAt: Date.now()
       };
-      team.gpsMembers[currentSession.memberId] = memberRecord;
-      persistAppState();
+      pushStateToCloud('gps');
       refreshPlayerHub();
-
-      // Đẩy tọa độ trực tiếp lên máy chủ BTC mỗi 2.5 giây
-      const now = Date.now();
-      if (now - lastCloudPushAt >= 2500) {
-        lastCloudPushAt = now;
-        broadcastCloudPacket({
-          type: 'gps_ping',
-          teamId: team.id,
-          member: memberRecord
-        });
-      }
-    }
-
-    function persistAppState() {
-      try {
-        localStorage.setItem('amazing_race_state_v1', JSON.stringify(appState));
-      } catch (_) {}
-    }
-
-    function loadPersistedAppState() {
-      try {
-        const raw = localStorage.getItem('amazing_race_state_v1');
-        if (!raw) return;
-        const parsed = JSON.parse(raw);
-        if (parsed && parsed.config && Array.isArray(parsed.teams) && Array.isArray(parsed.stations)) {
-          appState = {
-            ...JSON.parse(JSON.stringify(DEFAULT_STATE)),
-            ...parsed,
-            config: { ...DEFAULT_STATE.config, ...parsed.config },
-            submissions: Array.isArray(parsed.submissions) ? parsed.submissions : [],
-            chatMessages: Array.isArray(parsed.chatMessages) ? parsed.chatMessages : DEFAULT_STATE.chatMessages
-          };
-        }
-      } catch (_) {}
-    }
-
-    function escapeHtml(str) {
-      return String(str ?? '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;');
-    }
-
-    function sanitizeExternalUrl(url) {
-      const trimmed = String(url ?? '').trim();
-      if (!trimmed) return '';
-      if (/^https?:\/\//i.test(trimmed)) return trimmed;
-      return '';
     }
 
     function autoAcquireGpsSilently() {
       if (!('geolocation' in navigator)) return;
+      if (isAppleSafari) {
+        const retryBtn = document.getElementById('btn-retry-gps-intro');
+        const introStatus = document.getElementById('intro-gps-check-status');
+        if (introStatus) {
+          introStatus.innerHTML = '<span class="text-amber-700">📍 Trên Safari, hãy bấm nút bên dưới và chọn <b>"Cho phép"</b> vị trí:</span>';
+        }
+        if (retryBtn) retryBtn.classList.remove('hidden');
+        return;
+      }
       const introStatus = document.getElementById('intro-gps-check-status');
       const retryBtn = document.getElementById('btn-retry-gps-intro');
       if (introStatus) introStatus.textContent = '📡 Đang tự động kết nối GPS...';
@@ -1177,49 +1083,40 @@
           updateMemberGpsRecord(
             pos.coords.latitude,
             pos.coords.longitude,
-            Math.round(pos.coords.accuracy || 15),
-            'GPS tự động'
+            Math.round(pos.coords.accuracy || 10),
+            'GPS vệ tinh thực'
           );
           if (introStatus) {
-            introStatus.innerHTML = `<span class="text-emerald-700">✅ Đã tự động nhận GPS (±${Math.round(pos.coords.accuracy || 15)}m)!</span>`;
+            introStatus.innerHTML = `<span class="text-emerald-700">✅ Đã nhận GPS (±${Math.round(pos.coords.accuracy || 10)}m)!</span>`;
           }
           if (retryBtn) retryBtn.classList.add('hidden');
-          if (raceMap) raceMap.setView([pos.coords.latitude, pos.coords.longitude], 16);
         },
-        (err) => {
-          hasLiveSatelliteGps = false;
-          const isPolicyErr = (err.message || '').toLowerCase().includes('permissions policy');
-          gpsBlockedByIframe = isPolicyErr;
-          if (err.code === 1 && !isPolicyErr) {
-            if (introStatus) {
-              introStatus.innerHTML = '<span class="text-amber-700">📍 Bấm nút bên dưới và chọn "Cho phép" vị trí:</span>';
-            }
-            if (retryBtn) retryBtn.classList.remove('hidden');
-          } else {
-            navigator.geolocation.getCurrentPosition(
-              (pos2) => {
-                hasLiveSatelliteGps = true;
-                updateMemberGpsRecord(pos2.coords.latitude, pos2.coords.longitude, Math.round(pos2.coords.accuracy || 30), 'GPS tự động');
-                if (introStatus) introStatus.innerHTML = `<span class="text-emerald-700">✅ Đã nhận vị trí (±${Math.round(pos2.coords.accuracy || 30)}m)!</span>`;
-                if (retryBtn) retryBtn.classList.add('hidden');
-              },
-              () => {
-                if (retryBtn) retryBtn.classList.remove('hidden');
-              },
-              { enableHighAccuracy: false, maximumAge: 60000, timeout: 8000 }
-            );
-          }
+        () => {
+          if (retryBtn) retryBtn.classList.remove('hidden');
         },
         { enableHighAccuracy: true, maximumAge: 15000, timeout: 8000 }
       );
     }
 
-    function requestExplicitGpsPermission(closePopupOnSuccess = false) {
+    function fallbackApproxIpLocation(reasonLabel) {
+      fetch('https://ipwho.is/')
+        .then(r => r.json())
+        .then(d => {
+          if (d && d.success && typeof d.latitude === 'number' && typeof d.longitude === 'number') {
+            updateMemberGpsRecord(d.latitude, d.longitude, 800, reasonLabel);
+            if (raceMap && !hasLiveSatelliteGps) raceMap.setView([d.latitude, d.longitude], 15);
+          }
+        })
+        .catch(() => {});
+    }
+
+    function requestExplicitGpsPermission(closePopupOnSuccess = false, silentOnFail = false) {
       const introStatus = document.getElementById('intro-gps-check-status');
-      if (introStatus) introStatus.textContent = '⏳ Đang xin quyền GPS...';
+      const retryBtn = document.getElementById('btn-retry-gps-intro');
+      if (introStatus) introStatus.textContent = '⏳ Đang xin quyền GPS từ trình duyệt...';
 
       if (!('geolocation' in navigator)) {
-        showToast('❌ Trình duyệt của bạn không hỗ trợ định vị GPS!', 'error');
+        if (!silentOnFail) showToast('❌ Trình duyệt của bạn không hỗ trợ định vị GPS!', 'error');
         return;
       }
 
@@ -1236,26 +1133,34 @@
           if (introStatus) {
             introStatus.innerHTML = `<span class="text-emerald-700">✅ Đã nhận GPS (±${Math.round(pos.coords.accuracy || 10)}m)!</span>`;
           }
-          const retryBtn = document.getElementById('btn-retry-gps-intro');
           if (retryBtn) retryBtn.classList.add('hidden');
           if (raceMap) raceMap.setView([pos.coords.latitude, pos.coords.longitude], 16);
-          showToast('✅ Đã kết nối GPS trực tiếp thành công!', 'success');
+          if (!silentOnFail) showToast('✅ Đã kết nối GPS trực tiếp thành công!', 'success');
           if (closePopupOnSuccess) closeModal('modal-gps-guide');
         },
         (err) => {
           hasLiveSatelliteGps = false;
           const isPolicyErr = (err.message || '').toLowerCase().includes('permissions policy');
           gpsBlockedByIframe = isPolicyErr;
+          if (introStatus) {
+            introStatus.innerHTML = '<span class="text-amber-700">⚠️ Safari đang chặn GPS. Hãy bấm <b>aA / 🔒</b> trên thanh địa chỉ → <b>Cài đặt trang web → Vị trí → Cho phép</b>, rồi bấm thử lại:</span>';
+          }
+          if (retryBtn) retryBtn.classList.remove('hidden');
           const iframeWarn = document.getElementById('gps-iframe-warning');
           if (iframeWarn) iframeWarn.classList.toggle('hidden', !isPolicyErr);
-          openModal('modal-gps-guide');
+          fallbackApproxIpLocation('Định vị mạng dự phòng (Safari chặn GPS)');
+          if (!silentOnFail) openModal('modal-gps-guide');
         },
-        { enableHighAccuracy: true, maximumAge: 10000, timeout: 10000 }
+        { enableHighAccuracy: false, maximumAge: 30000, timeout: 12000 }
       );
     }
 
+    function syncMyGpsNow(showFeedback = false) {
+      requestExplicitGpsPermission(false, !showFeedback);
+    }
+
     function startGpsTracking() {
-      syncMyGpsNow(false);
+      if (!isAppleSafari) syncMyGpsNow(false);
       if ('geolocation' in navigator) {
         if (gpsWatchId !== null) navigator.geolocation.clearWatch(gpsWatchId);
         gpsWatchId = navigator.geolocation.watchPosition(
@@ -1265,7 +1170,7 @@
             updateMemberGpsRecord(
               pos.coords.latitude,
               pos.coords.longitude,
-              Math.round(pos.coords.accuracy || 12),
+              Math.round(pos.coords.accuracy || 10),
               'GPS vệ tinh thực'
             );
           },
@@ -1277,135 +1182,88 @@
             if (iframeWarn) iframeWarn.classList.toggle('hidden', !isPolicyErr);
             if (!myCurrentGps) {
               const center = getEventCenterCoords();
-              updateMemberGpsRecord(center.lat, center.lng, 50, isPolicyErr ? 'Iframe chặn GPS (chạm map để test)' : 'Chưa bật GPS');
+              updateMemberGpsRecord(
+                center.lat,
+                center.lng,
+                50,
+                isPolicyErr ? 'Iframe chặn GPS (chạm map để test)' : 'Safari chưa cấp quyền GPS'
+              );
+              fallbackApproxIpLocation('Định vị mạng dự phòng');
             }
             refreshPlayerHub();
           },
-          { enableHighAccuracy: true, maximumAge: 2000, timeout: 10000 }
+          { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
         );
-      }
-      setInterval(() => {
-        if (currentSession && myCurrentGps) {
-          updateMemberGpsRecord(myCurrentGps.lat, myCurrentGps.lng, myCurrentGps.accuracy, myCurrentGps.source);
-        }
-      }, 3000);
-    }
-
-    function syncMyGpsNow(notify = false) {
-      if (!currentSession) return;
-      if ('geolocation' in navigator) {
-        navigator.geolocation.getCurrentPosition(
-          (pos) => {
-            gpsBlockedByIframe = false;
-            hasLiveSatelliteGps = true;
-            updateMemberGpsRecord(
-              pos.coords.latitude,
-              pos.coords.longitude,
-              Math.round(pos.coords.accuracy || 12),
-              'GPS vệ tinh thực'
-            );
-            if (raceMap) raceMap.setView([pos.coords.latitude, pos.coords.longitude], 16);
-            if (notify) showToast('📍 Đã cập nhật GPS trực tiếp lên máy chủ!', 'success');
-          },
-          (err) => {
-            hasLiveSatelliteGps = false;
-            const isPolicyErr = (err.message || '').toLowerCase().includes('permissions policy');
-            gpsBlockedByIframe = isPolicyErr;
-            const iframeWarn = document.getElementById('gps-iframe-warning');
-            if (iframeWarn) iframeWarn.classList.toggle('hidden', !isPolicyErr);
-            if (!myCurrentGps) {
-              const center = getEventCenterCoords();
-              updateMemberGpsRecord(center.lat, center.lng, 45, isPolicyErr ? 'Iframe chặn GPS (chạm map để test)' : 'Chưa bật GPS');
-            }
-            refreshPlayerHub();
-            if (notify) openModal('modal-gps-guide');
-          },
-          { enableHighAccuracy: true, maximumAge: 0, timeout: 7000 }
-        );
-      } else {
-        const center = getEventCenterCoords();
-        updateMemberGpsRecord(center.lat, center.lng, 40, 'Thiết bị không hỗ trợ GPS');
       }
     }
 
     function calcDistanceMeters(lat1, lon1, lat2, lon2) {
       const R = 6371000;
-      const dLat = (lat2 - lat1) * Math.PI / 180;
-      const dLon = (lon2 - lon1) * Math.PI / 180;
-      const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon / 2) ** 2;
+      const toRad = d => (d * Math.PI) / 180;
+      const dLat = toRad(lat2 - lat1);
+      const dLon = toRad(lon2 - lon1);
+      const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
       return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
     }
 
     // =========================================================
-    // 5. BẢN ĐỒ TỔNG (5/10 MÀN HÌNH) & GIAO DIỆN ĐỘI CHƠI
+    // 5. BẢN ĐỒ VỆ TINH TỔNG (5/10 MÀN HÌNH) & CÁC THẺ TRẠM
     // =========================================================
-    function applyMapTileLayers(mapInstance, isPlayerMap = true) {
-      if (isPlayerMap) {
-        if (raceBaseLayer) mapInstance.removeLayer(raceBaseLayer);
-        if (raceLabelLayer) mapInstance.removeLayer(raceLabelLayer);
-      }
-      if (mapTileStyle === 'satellite') {
-        const sat = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+    function applyTileLayersToMap(mapInstance, styleMode) {
+      if (raceBaseLayer) mapInstance.removeLayer(raceBaseLayer);
+      if (raceLabelLayer) mapInstance.removeLayer(raceLabelLayer);
+
+      if (styleMode === 'satellite') {
+        raceBaseLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
           maxZoom: 19,
-          attribution: 'Tiles &copy; Esri'
+          attribution: 'Esri Satellite'
         }).addTo(mapInstance);
-        const labels = L.tileLayer('https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', {
+        raceLabelLayer = L.tileLayer('https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', {
           maxZoom: 19
         }).addTo(mapInstance);
-        if (isPlayerMap) {
-          raceBaseLayer = sat;
-          raceLabelLayer = labels;
-        }
       } else {
-        const street = L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png', {
+        raceBaseLayer = L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
           maxZoom: 19,
-          attribution: '&copy; OpenStreetMap &copy; CARTO'
+          attribution: 'CartoDB'
         }).addTo(mapInstance);
-        if (isPlayerMap) {
-          raceBaseLayer = street;
-          raceLabelLayer = null;
-        }
+        raceLabelLayer = null;
       }
     }
 
     function toggleMapTileStyle() {
       mapTileStyle = mapTileStyle === 'satellite' ? 'street' : 'satellite';
-      if (raceMap) applyMapTileLayers(raceMap, true);
       const btn = document.getElementById('btn-toggle-map-style');
       if (btn) btn.textContent = mapTileStyle === 'satellite' ? '🛰️ Vệ tinh' : '🗺️ Bản đồ';
+      if (raceMap) applyTileLayersToMap(raceMap, mapTileStyle);
     }
 
     function initPlayerMap() {
       const center = getEventCenterCoords();
       if (!raceMap) {
-        raceMap = L.map('race-map', { zoomControl: true }).setView([center.lat, center.lng], 16);
-        applyMapTileLayers(raceMap, true);
+        raceMap = L.map('race-map', { zoomControl: true }).setView([center.lat, center.lng], 15);
+        applyTileLayersToMap(raceMap, mapTileStyle);
         mapLayersGroup = L.layerGroup().addTo(raceMap);
 
+        // Chạm bản đồ để test di chuyển khi chạy trong khung Preview bị khóa GPS
         raceMap.on('click', (e) => {
-          if (!hasLiveSatelliteGps && currentSession) {
-            updateMemberGpsRecord(e.latlng.lat, e.latlng.lng, 8, 'Mô phỏng chạm bản đồ');
-            showToast('📍 Đã di chuyển vị trí GPS tới điểm chạm trên bản đồ!', 'info');
+          if (!hasLiveSatelliteGps) {
+            updateMemberGpsRecord(e.latlng.lat, e.latlng.lng, 12, 'Mô phỏng chạm bản đồ');
+            showToast('📍 Đã cập nhật tọa độ thử nghiệm!', 'info');
           }
         });
       }
-      setTimeout(() => raceMap.invalidateSize(), 120);
-      setTimeout(() => raceMap.invalidateSize(), 500);
+      setTimeout(() => raceMap.invalidateSize(), 200);
     }
 
-    function getVisibleStationsForTeam(team) {
-      return appState.stations.filter(st => {
-        if (!st.assignedTeams || st.assignedTeams.length === 0) return true;
-        return st.assignedTeams.includes(team.id);
-      });
+    function getVisibleStationsForTeam(teamId) {
+      return appState.stations.filter(st => !st.assignedTeams || st.assignedTeams.length === 0 || st.assignedTeams.includes(teamId));
     }
 
-    function isStationUnlocked(station, index, team) {
+    function isStationUnlockedForTeam(team, visibleStations, index) {
       if (appState.config.unlockMode === 'free') return true;
       if (index === 0) return true;
-      const visible = getVisibleStationsForTeam(team);
-      const prevSt = visible[index - 1];
-      return prevSt ? team.completedStations.includes(prevSt.id) : true;
+      const prevStation = visibleStations[index - 1];
+      return prevStation && (team.completedStations || []).includes(prevStation.id);
     }
 
     function refreshPlayerHub() {
@@ -1413,23 +1271,27 @@
       const team = appState.teams.find(t => t.id === currentSession.teamId);
       if (!team) return;
 
-      const now = Date.now();
-      document.getElementById('hub-team-score').textContent = team.score;
-      document.getElementById('map-mode-badge').textContent =
-        appState.config.unlockMode === 'sequential' ? 'Chế độ: Tuần tự' : 'Chế độ: Mở tự do';
+      document.getElementById('hub-team-score').textContent = team.score || 0;
+      const members = Object.values(team.gpsMembers || {});
+      document.getElementById('hub-online-members-count').textContent = `👥 ${Math.max(1, members.length)} thành viên GPS`;
 
       const gpsBanner = document.getElementById('gps-permission-banner');
-      if (gpsBanner) {
-        gpsBanner.classList.toggle('hidden', hasLiveSatelliteGps);
+      if (hasLiveSatelliteGps && myCurrentGps) {
+        document.getElementById('hub-gps-status').textContent = `🟢 GPS Live (±${myCurrentGps.accuracy}m)`;
+        gpsBanner.classList.add('hidden');
+      } else {
+        document.getElementById('hub-gps-status').textContent = myCurrentGps ? `🟡 ${myCurrentGps.statusNote}` : '🔴 Chưa bật GPS';
+        gpsBanner.classList.remove('hidden');
       }
 
+      // Cảnh báo Yield / U-Turn
       const yieldBanner = document.getElementById('yield-alert-banner');
-      if (team.yieldUntil && team.yieldUntil > now) {
+      if (team.yieldUntil && team.yieldUntil > Date.now()) {
+        const remainSec = Math.ceil((team.yieldUntil - Date.now()) / 1000);
+        const mins = String(Math.floor(remainSec / 60)).padStart(2, '0');
+        const secs = String(remainSec % 60).padStart(2, '0');
+        document.getElementById('yield-countdown-badge').textContent = `${mins}:${secs}`;
         yieldBanner.classList.remove('hidden');
-        const rem = Math.ceil((team.yieldUntil - now) / 1000);
-        const m = String(Math.floor(rem / 60)).padStart(2, '0');
-        const s = String(rem % 60).padStart(2, '0');
-        document.getElementById('yield-countdown-badge').textContent = `${m}:${s}`;
       } else {
         yieldBanner.classList.add('hidden');
       }
@@ -1437,100 +1299,108 @@
       const uturnBanner = document.getElementById('uturn-alert-banner');
       uturnBanner.classList.toggle('hidden', !team.uturnStationId);
 
-      const activeMembers = Object.values(team.gpsMembers || {}).filter(m => now - m.updatedAt < 180000);
-      document.getElementById('hub-online-members-count').textContent = `👥 ${activeMembers.length} thành viên GPS`;
-      document.getElementById('hub-gps-status').textContent = myCurrentGps
-        ? `📡 GPS ổn định (±${myCurrentGps.accuracy}m • ${myCurrentGps.source})`
-        : '📡 Đang dò tín hiệu GPS...';
-
-      const visibleStations = getVisibleStationsForTeam(team);
-      const completedCount = visibleStations.filter(s => team.completedStations.includes(s.id)).length;
+      // Cập nhật danh sách trạm & bản đồ
+      const visibleStations = getVisibleStationsForTeam(team.id);
+      const completedCount = visibleStations.filter(s => (team.completedStations || []).includes(s.id)).length;
       document.getElementById('hub-progress-summary').textContent = `${completedCount}/${visibleStations.length} trạm`;
+      document.getElementById('map-mode-badge').textContent = appState.config.unlockMode === 'free' ? 'Chế độ: Mở tự do' : 'Chế độ: Tuần tự';
 
-      const nextTarget = visibleStations.find(s => !team.completedStations.includes(s.id)) || visibleStations[0];
+      const nextTarget = visibleStations.find(s => !(team.completedStations || []).includes(s.id));
       if (nextTarget && myCurrentGps) {
         const dist = calcDistanceMeters(myCurrentGps.lat, myCurrentGps.lng, nextTarget.lat, nextTarget.lng);
         document.getElementById('compass-target-name').textContent = `🎯 Mục tiêu: ${nextTarget.title}`;
-        document.getElementById('compass-distance-label').textContent = dist <= nextTarget.radius
-          ? `✅ Đã tới trạm (${dist}m)`
-          : `Còn ${dist}m nữa tới trạm`;
-        const pct = Math.max(8, Math.min(100, Math.round((1 - Math.min(dist, 1500) / 1500) * 100)));
+        document.getElementById('compass-distance-label').textContent = `Còn ${dist}m nữa tới trạm`;
+        const pct = Math.max(8, Math.min(100, Math.round(100 - Math.min(dist, 1000) / 10)));
         document.getElementById('compass-progress-bar').style.width = `${pct}%`;
+      } else if (!nextTarget) {
+        document.getElementById('compass-target-name').textContent = '🎉 Đã hoàn thành toàn bộ trạm đua!';
+        document.getElementById('compass-distance-label').textContent = '100%';
+        document.getElementById('compass-progress-bar').style.width = '100%';
       }
 
+      // Render thẻ trạm nhanh
       const grid = document.getElementById('quick-stations-grid');
       grid.innerHTML = visibleStations.map((st, idx) => {
-        const done = team.completedStations.includes(st.id);
-        const unlocked = isStationUnlocked(st, idx, team);
-        const badge = done
-          ? '<span class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 font-black text-[10px]">✓ Đã xong</span>'
-          : (unlocked
-            ? '<span class="px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-600 font-black text-[10px]">Đang mở</span>'
-            : '<span class="px-2 py-0.5 rounded-full bg-slate-400/20 text-muted font-black text-[10px]">🔒 Khóa</span>');
+        const done = (team.completedStations || []).includes(st.id);
+        const unlocked = isStationUnlockedForTeam(team, visibleStations, idx);
+        const distText = myCurrentGps ? `${calcDistanceMeters(myCurrentGps.lat, myCurrentGps.lng, st.lat, st.lng)}m` : '--m';
+        const statusBadge = done
+          ? '<span class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 font-black text-[10px]">✅ Hoàn thành</span>'
+          : unlocked
+            ? '<span class="px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-700 font-black text-[10px]">🔓 Đang mở</span>'
+            : '<span class="px-2 py-0.5 rounded-full bg-slate-500/15 text-slate-600 font-black text-[10px]">🔒 Đang khóa</span>';
         return `
-          <button onclick="openStationModal('${st.id}', ${idx})" class="p-3 rounded-2xl sub-panel text-left flex items-center justify-between gap-2 hover:border-blue-500 transition">
+          <button onclick="openStationModal('${st.id}')" class="p-3 rounded-2xl sub-panel text-left flex items-center justify-between gap-2 hover:border-blue-500 transition">
             <div class="min-w-0">
-              <div class="font-black text-xs truncate">#${idx + 1}. ${st.title}</div>
-              <div class="text-[11px] text-muted mt-0.5">+${st.points} điểm • Bán kính ${st.radius}m</div>
+              <div class="font-black text-xs truncate">#${idx + 1} • ${st.title}</div>
+              <div class="text-[11px] text-muted mt-0.5">📏 ${distText} • 🏆 +${st.points}đ</div>
             </div>
-            ${badge}
+            ${statusBadge}
           </button>
         `;
       }).join('');
 
+      // Render markers lên bản đồ
       if (raceMap && mapLayersGroup) {
         mapLayersGroup.clearLayers();
+        const bounds = [];
+
         visibleStations.forEach((st, idx) => {
-          const done = team.completedStations.includes(st.id);
-          const unlocked = isStationUnlocked(st, idx, team);
-          const color = done ? '#10b981' : (unlocked ? '#2563eb' : '#64748b');
-
-          L.circle([st.lat, st.lng], {
-            radius: st.radius,
-            color,
-            fillColor: color,
-            fillOpacity: 0.14,
-            weight: 2
-          }).addTo(mapLayersGroup);
-
+          const done = (team.completedStations || []).includes(st.id);
+          const unlocked = isStationUnlockedForTeam(team, visibleStations, idx);
+          const bg = done ? '#10b981' : (unlocked ? '#2563eb' : '#64748b');
           const icon = L.divIcon({
-            className: 'custom-st-pin',
-            html: `<div style="background:${color};color:#fff;width:30px;height:30px;border-radius:999px;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:12px;border:2px solid #fff;box-shadow:0 4px 10px rgba(0,0,0,0.28);">${done ? '✓' : idx + 1}</div>`,
-            iconSize: [30, 30],
-            iconAnchor: [15, 15]
+            className: '',
+            html: `<div style="background:${bg};color:#fff;width:34px;height:34px;border-radius:999px;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:13px;border:3px solid #fff;box-shadow:0 4px 12px rgba(0,0,0,0.35);">${idx + 1}</div>`,
+            iconSize: [34, 34],
+            iconAnchor: [17, 17]
           });
           const marker = L.marker([st.lat, st.lng], { icon }).addTo(mapLayersGroup);
-          marker.on('click', () => openStationModal(st.id, idx));
+          marker.on('click', () => openStationModal(st.id));
+          L.circle([st.lat, st.lng], { radius: st.radius || 100, color: bg, fillOpacity: 0.12, weight: 1.5 }).addTo(mapLayersGroup);
+          bounds.push([st.lat, st.lng]);
         });
 
-        activeMembers.forEach(m => {
-          const memIcon = L.divIcon({
-            className: 'mem-pin',
-            html: `<div style="background:${team.color};color:#fff;padding:2px 7px;border-radius:999px;font-size:10px;font-weight:800;white-space:nowrap;border:2px solid #fff;box-shadow:0 3px 8px rgba(0,0,0,0.3);">${m.role === 'captain' ? '👑' : '🏃'} ${escapeHtml(m.name)}</div>`,
-            iconAnchor: [25, 12]
+        members.forEach(m => {
+          const mIcon = L.divIcon({
+            className: '',
+            html: `<div style="background:${team.color};color:#fff;padding:3px 8px;border-radius:999px;font-weight:800;font-size:11px;border:2px solid #fff;white-space:nowrap;box-shadow:0 3px 10px rgba(0,0,0,0.35);">${m.role === 'captain' ? '👑' : '🏃'} ${m.name}</div>`,
+            iconAnchor: [20, 12]
           });
-          L.marker([m.lat, m.lng], { icon: memIcon }).addTo(mapLayersGroup);
+          L.marker([m.lat, m.lng], { icon: mIcon }).addTo(mapLayersGroup);
+          bounds.push([m.lat, m.lng]);
         });
+
+        if (bounds.length > 0 && !raceMap._hasAutoFitted) {
+          raceMap.fitBounds(bounds, { padding: [36, 36], maxZoom: 16 });
+          raceMap._hasAutoFitted = true;
+        }
       }
     }
 
     // =========================================================
-    // 6. CỬA SỔ CHI TIẾT TRẠM, ĐA PHƯƠNG TIỆN & QUYỀN NĂNG
+    // 6. MỞ POPUP TRẠM, XEM MEDIA, QUYỀN NĂNG & NỘP BÀI
     // =========================================================
-    function openStationModal(stationId, idx) {
+    function openStationModal(stationId) {
+      if (!currentSession) return;
       const team = appState.teams.find(t => t.id === currentSession.teamId);
-      const st = appState.stations.find(s => s.id === stationId);
-      if (!team || !st) return;
+      const visibleStations = getVisibleStationsForTeam(team.id);
+      const idx = visibleStations.findIndex(s => s.id === stationId);
+      const st = visibleStations[idx];
+      if (!st) return;
 
-      if (!isStationUnlocked(st, idx, team)) {
-        showToast('🔒 Trạm này chưa mở! Hãy hoàn thành trạm trước đó.', 'error');
+      const unlocked = isStationUnlockedForTeam(team, visibleStations, idx);
+      if (!unlocked) {
+        showToast('🔒 Trạm này đang khóa! Hãy hoàn thành trạm trước đó.', 'warn');
         return;
       }
 
-      activeStationId = stationId;
+      activeStationId = st.id;
       compressedPhotoBase64 = '';
-      document.getElementById('preview-st-photo').classList.add('hidden');
       document.getElementById('input-st-answer').value = '';
+      const previewImg = document.getElementById('preview-st-photo');
+      previewImg.src = '';
+      previewImg.classList.add('hidden');
 
       document.getElementById('modal-st-badge').textContent = `TRẠM #${idx + 1} • +${st.points} ĐIỂM`;
       document.getElementById('modal-st-title').textContent = st.title;
@@ -1538,170 +1408,90 @@
 
       if (myCurrentGps) {
         const dist = calcDistanceMeters(myCurrentGps.lat, myCurrentGps.lng, st.lat, st.lng);
-        document.getElementById('modal-st-gps-text').innerHTML = dist <= st.radius
-          ? `<span class="text-emerald-600">✅ Bạn đang ở trong khu vực trạm (${dist}m / ${st.radius}m)</span>`
-          : `<span class="text-amber-600">📍 Khoảng cách tới trạm: <b>${dist}m</b> (Cần vào trong ${st.radius}m)</span>`;
+        const inside = dist <= (st.radius || 120);
+        document.getElementById('modal-st-gps-text').innerHTML = inside
+          ? `<span class="text-emerald-600">✅ Đã vào vùng trạm (cách ${dist}m / bán kính ${st.radius}m)</span>`
+          : `<span class="text-amber-600">📏 Bạn còn cách tâm trạm ${dist}m (yêu cầu ≤ ${st.radius}m)</span>`;
       }
 
+      // Hiển thị đa phương tiện đính kèm (Ảnh / Video nhúng / Google Drive / Tệp)
       const mediaBox = document.getElementById('modal-st-media-container');
-      let mediaHtml = '';
-      const safeMediaUrl = sanitizeExternalUrl(st.mediaUrl);
-      if (safeMediaUrl) {
-        const ytMatch = safeMediaUrl.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/)([a-zA-Z0-9_-]{6,})/);
+      mediaBox.innerHTML = '';
+      if (st.mediaUrl) {
+        const ytMatch = st.mediaUrl.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/)([a-zA-Z0-9_-]{6,})/);
         if (ytMatch) {
-          mediaHtml += `<div class="rounded-2xl overflow-hidden aspect-video border"><iframe src="https://www.youtube.com/embed/${escapeHtml(ytMatch[1])}" class="w-full h-full" allowfullscreen></iframe></div>`;
-        } else if (safeMediaUrl.match(/\.(mp4|webm|ogg)(\?.*)?$/i)) {
-          mediaHtml += `<video src="${escapeHtml(safeMediaUrl)}" controls class="w-full rounded-2xl border max-h-60"></video>`;
+          mediaBox.innerHTML += `<div class="rounded-2xl overflow-hidden aspect-video border"><iframe src="https://www.youtube.com/embed/${ytMatch[1]}" class="w-full h-full" allowfullscreen></iframe></div>`;
+        } else if (/\.(mp4|webm|ogg)$/i.test(st.mediaUrl)) {
+          mediaBox.innerHTML += `<video src="${st.mediaUrl}" controls class="w-full rounded-2xl max-h-60"></video>`;
         } else {
-          mediaHtml += `<img src="${escapeHtml(safeMediaUrl)}" alt="Minh họa trạm" class="w-full rounded-2xl border max-h-64 object-cover" onerror="this.style.display='none'" />`;
+          mediaBox.innerHTML += `<img src="${st.mediaUrl}" alt="Tư liệu trạm" class="w-full rounded-2xl max-h-64 object-cover border" onerror="this.style.display='none'" />`;
         }
       }
-      const safeDriveUrl = sanitizeExternalUrl(st.driveLink);
-      if (safeDriveUrl) {
-        mediaHtml += `<a href="${escapeHtml(safeDriveUrl)}" target="_blank" rel="noopener noreferrer" class="block p-3 rounded-xl bg-blue-500/10 border border-blue-500/30 text-blue-600 font-extrabold text-xs">📂 Mở Tài Liệu / Video Google Drive Đính Kèm ↗</a>`;
+      if (st.driveLink) {
+        mediaBox.innerHTML += `<a href="${st.driveLink}" target="_blank" rel="noopener" class="block p-3 rounded-2xl bg-blue-500/10 border border-blue-500/30 text-blue-600 font-extrabold text-xs">📂 Mở Tư Liệu Google Drive Đính Kèm ↗</a>`;
       }
-      if (st.attachedFileData && /^data:(image\/|application\/pdf|text\/|video\/|audio\/)/i.test(st.attachedFileData)) {
+      if (st.attachedFileData && st.attachedFileName) {
         if (st.attachedFileData.startsWith('data:image')) {
-          mediaHtml += `<img src="${escapeHtml(st.attachedFileData)}" class="w-full rounded-2xl border max-h-64 object-cover" />`;
+          mediaBox.innerHTML += `<img src="${st.attachedFileData}" alt="${st.attachedFileName}" class="w-full rounded-2xl max-h-64 object-cover border" />`;
         } else {
-          mediaHtml += `<a href="${escapeHtml(st.attachedFileData)}" download="${escapeHtml(st.attachedFileName || 'tailieu_tram')}" class="block p-3 rounded-xl sub-panel font-extrabold text-xs">📎 Tải tệp đính kèm: ${escapeHtml(st.attachedFileName || 'Tài liệu trạm')}</a>`;
+          mediaBox.innerHTML += `<a href="${st.attachedFileData}" download="${st.attachedFileName}" class="block p-3 rounded-2xl sub-panel font-extrabold text-xs">📎 Tải tệp đính kèm: ${st.attachedFileName}</a>`;
         }
       }
-      mediaBox.innerHTML = mediaHtml;
 
-      const specBox = document.getElementById('modal-st-special-box');
-      if (st.specialType && st.specialType !== 'none') {
-        specBox.classList.remove('hidden');
-        const otherTeams = appState.teams.filter(t => t.id !== team.id);
-        if (st.specialType === 'uturn_yield') {
-          const used = team.usedSpecialCards.includes(st.id);
-          specBox.innerHTML = `
-            <div class="font-black text-xs">⚡ Thẻ Quyền Năng: Yield (Giữ 5') & U-Turn</div>
-            ${used ? '<div class="font-bold text-emerald-700">✓ Đội bạn đã kích hoạt thẻ quyền năng tại trạm này.</div>' : `
-              <div class="flex flex-col sm:flex-row gap-2">
-                <select id="select-target-opponent" class="input-field flex-1 px-3 py-2 rounded-xl text-xs font-bold">
-                  ${otherTeams.map(ot => `<option value="${ot.id}">${ot.name}</option>`).join('')}
-                </select>
-                <button onclick="activateSpecialPower('yield', '${st.id}')" class="px-3 py-2 rounded-xl bg-amber-600 text-white font-extrabold text-xs">🛑 Dùng Yield 5'</button>
-                <button onclick="activateSpecialPower('uturn', '${st.id}')" class="px-3 py-2 rounded-xl bg-rose-600 text-white font-extrabold text-xs">↩️ Dùng U-Turn</button>
-              </div>
-            `}
-          `;
-        } else if (st.specialType === 'intersection') {
-          const paired = evaluateIntersectionStatus(st, team);
-          specBox.innerHTML = `
-            <div class="font-black text-xs">🤝 Luật Intersection (Kết Hợp 2 Đội Tại Trạm)</div>
-            <div>${paired.message}</div>
-          `;
-        } else if (st.specialType === 'fast_forward') {
-          specBox.innerHTML = `
-            <div class="font-black text-xs">⏩ Thẻ Lối Tắt Nhanh (Fast Forward)</div>
-            <div>Hoàn thành trạm này sẽ cộng trực tiếp +${st.points} điểm bứt phá cho đội!</div>
-          `;
-        }
-      } else {
-        specBox.classList.add('hidden');
-      }
-
-      const hideAnswer = st.gradingMode === 'manual' && !st.answerKey;
-      const requirePhoto = Boolean(st.requirePhoto);
-
-      const done = team.completedStations.includes(st.id);
-      const submitBox = document.getElementById('modal-st-submit-box');
-      if (done) {
-        submitBox.innerHTML = `<div class="p-3.5 rounded-2xl bg-emerald-500/15 text-emerald-700 font-black text-center">✅ Đội bạn đã hoàn thành trạm này!</div>`;
-      } else if (currentSession.role !== 'captain') {
-        submitBox.innerHTML = `<div class="p-3.5 rounded-2xl sub-panel text-center font-bold text-muted">👑 Chỉ Đội Trưởng mới có quyền bấm nộp bài hoàn thành trạm.</div>`;
-      } else {
-        submitBox.innerHTML = `
-          <div class="${hideAnswer ? 'hidden' : ''}">
-            <label class="block font-extrabold mb-1">🔑 Nhập Đáp Án / Mật Khẩu Trạm</label>
-            <input id="input-st-answer" type="text" placeholder="Nhập câu trả lời hoặc mật mã..." class="input-field w-full px-3.5 py-2.5 rounded-xl text-sm font-bold" />
+      // Thẻ quyền năng đặc biệt (Yield / U-Turn / Intersection / Fast Forward)
+      const specialBox = document.getElementById('modal-st-special-box');
+      specialBox.classList.add('hidden');
+      specialBox.innerHTML = '';
+      if (st.specialType === 'uturn_yield' && currentSession.role === 'captain') {
+        const rivals = appState.teams.filter(t => t.id !== team.id);
+        specialBox.classList.remove('hidden');
+        specialBox.innerHTML = `
+          <div class="font-black text-xs">⚡ Quyền Năng Trạm: Chỉ Định Yield / U-Turn Đối Thủ</div>
+          <div class="flex flex-wrap gap-2 items-center">
+            <select id="select-target-rival" class="input-field px-3 py-1.5 rounded-xl text-xs font-bold">
+              ${rivals.map(r => `<option value="${r.id}">${r.name}</option>`).join('')}
+            </select>
+            <button onclick="activateRivalPenalty('yield')" class="px-3 py-1.5 rounded-xl bg-amber-600 text-white font-extrabold text-xs">🛑 Đặt Yield 5'</button>
+            <button onclick="activateRivalPenalty('uturn')" class="px-3 py-1.5 rounded-xl bg-rose-600 text-white font-extrabold text-xs">↩️ Chỉ Định U-Turn</button>
           </div>
-          <div class="${!requirePhoto ? 'hidden' : ''}">
-            <label class="block font-extrabold mb-1">📸 Ảnh Minh Chứng Thử Thách (Tự động nén nhẹ)</label>
-            <input type="file" accept="image/*" capture="environment" onchange="handlePhotoCompress(event)" class="input-field w-full p-2 rounded-xl text-xs" />
-            <img id="preview-st-photo" src="" class="hidden mt-2 max-h-44 rounded-xl object-cover border" />
-          </div>
-          <button onclick="submitStationChallenge()" class="w-full py-3.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 text-white font-black text-sm shadow-lg">
-            🚀 Nộp Bài Hoàn Thành Trạm
-          </button>
         `;
+      } else if (st.specialType === 'intersection') {
+        specialBox.classList.remove('hidden');
+        specialBox.innerHTML = `<div class="font-black text-xs">🤝 Thử Thách Intersection: Cần tối thiểu 2 đội cùng có mặt trong bán kính trạm để hợp tác hoàn thành.</div>`;
+      } else if (st.specialType === 'fast_forward') {
+        specialBox.classList.remove('hidden');
+        specialBox.innerHTML = `<div class="font-black text-xs">⏩ Lối Tắt Fast Forward: Hoàn thành mật mã này để bứt tốc điểm số!</div>`;
+      }
+
+      // Khung nộp bài (chỉ Đội trưởng nộp)
+      const submitBox = document.getElementById('modal-st-submit-box');
+      const ansGroup = document.getElementById('modal-st-answer-group-initial');
+      const photoGroup = document.getElementById('modal-st-photo-group-initial');
+      const alreadyDone = (team.completedStations || []).includes(st.id);
+
+      if (alreadyDone) {
+        submitBox.classList.add('hidden');
+      } else {
+        submitBox.classList.remove('hidden');
+        ansGroup.classList.toggle('hidden', st.gradingMode === 'manual' && !st.answerKey);
+        photoGroup.classList.toggle('hidden', !st.requirePhoto);
       }
 
       openModal('modal-station');
     }
 
-    function evaluateIntersectionStatus(station, myTeam) {
-      const now = Date.now();
-      const myPresent = Object.values(myTeam.gpsMembers || {}).filter(m =>
-        now - m.updatedAt < 180000 && calcDistanceMeters(m.lat, m.lng, station.lat, station.lng) <= station.radius
-      );
-      let partnerName = null;
-      let partnerMembers = [];
-
-      appState.teams.forEach(ot => {
-        if (ot.id === myTeam.id) return;
-        const present = Object.values(ot.gpsMembers || {}).filter(m =>
-          now - m.updatedAt < 180000 && calcDistanceMeters(m.lat, m.lng, station.lat, station.lng) <= station.radius
-        );
-        if (present.length > 0 && !partnerName) {
-          partnerName = ot.name;
-          partnerMembers = present;
-        }
-      });
-
-      if (myPresent.length > 0 && partnerName) {
-        return {
-          ok: true,
-          message: `✅ Đủ điều kiện ghép đôi với <b>${partnerName}</b> (${partnerMembers.map(m => m.name).join(', ')}) tại trạm!`
-        };
-      }
-      return {
-        ok: false,
-        message: `⏳ Đang chờ thêm 1 đội bạn cùng đứng trong bán kính ${station.radius}m của trạm (Đội bạn hiện có ${myPresent.length} thành viên tại trạm).`
-      };
-    }
-
-    function activateSpecialPower(type, stationId) {
-      if (currentSession.role !== 'captain') {
-        showToast('👑 Chỉ Đội trưởng mới được dùng thẻ quyền năng!', 'error');
-        return;
-      }
-      const team = appState.teams.find(t => t.id === currentSession.teamId);
-      const targetId = document.getElementById('select-target-opponent')?.value;
-      const target = appState.teams.find(t => t.id === targetId);
-      if (!team || !target || team.usedSpecialCards.includes(stationId)) return;
-
-      team.usedSpecialCards.push(stationId);
+    function activateRivalPenalty(type) {
+      const targetId = document.getElementById('select-target-rival')?.value;
+      const rival = appState.teams.find(t => t.id === targetId);
+      if (!rival) return;
       if (type === 'yield') {
-        target.yieldUntil = Date.now() + 5 * 60 * 1000;
-        const chatItem = {
-          id: 'm_' + Date.now(),
-          sender: 'Hệ Thống',
-          teamName: team.name,
-          text: `🛑 ${team.name} đã tung thẻ YIELD giữ chân ${target.name} trong 5 phút!`,
-          time: new Date().toTimeString().slice(0, 5)
-        };
-        appState.chatMessages.push(chatItem);
-        broadcastCloudPacket({ type: 'chat_msg', chat: chatItem });
-        showToast(`🛑 Đã kích hoạt Yield 5 phút lên ${target.name}!`, 'success');
+        rival.yieldUntil = Date.now() + 5 * 60 * 1000;
+        showToast(`🛑 Đã đặt Yield 5 phút lên ${rival.name}!`, 'warn');
       } else {
-        target.uturnStationId = stationId;
-        const chatItem = {
-          id: 'm_' + Date.now(),
-          sender: 'Hệ Thống',
-          teamName: team.name,
-          text: `↩️ ${team.name} đã chỉ định U-TURN đối với ${target.name}!`,
-          time: new Date().toTimeString().slice(0, 5)
-        };
-        appState.chatMessages.push(chatItem);
-        broadcastCloudPacket({ type: 'chat_msg', chat: chatItem });
-        showToast(`↩️ Đã kích hoạt U-Turn lên ${target.name}!`, 'success');
+        rival.uturnStationId = activeStationId;
+        showToast(`↩️ Đã chỉ định U-Turn lên ${rival.name}!`, 'warn');
       }
-      broadcastCloudPacket({ type: 'full_state_sync', state: appState });
-      openStationModal(stationId, appState.stations.findIndex(s => s.id === stationId));
-      refreshPlayerHub();
+      pushStateToCloud('penalty');
     }
 
     function handlePhotoCompress(event) {
@@ -1712,240 +1502,180 @@
         const img = new Image();
         img.onload = () => {
           const canvas = document.createElement('canvas');
-          const maxW = 720;
+          const maxW = 800;
           const scale = Math.min(1, maxW / img.width);
           canvas.width = img.width * scale;
           canvas.height = img.height * scale;
           canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-          compressedPhotoBase64 = canvas.toDataURL('image/jpeg', 0.65);
-          const prev = document.getElementById('preview-st-photo');
-          if (prev) {
-            prev.src = compressedPhotoBase64;
-            prev.classList.remove('hidden');
-          }
+          compressedPhotoBase64 = canvas.toDataURL('image/jpeg', 0.72);
+          const preview = document.getElementById('preview-st-photo');
+          preview.src = compressedPhotoBase64;
+          preview.classList.remove('hidden');
         };
         img.src = e.target.result;
       };
       reader.readAsDataURL(file);
     }
 
-    function triggerScoreBurst(points) {
-      const layer = document.getElementById('score-burst-layer');
-      const el = document.createElement('div');
-      el.className = 'score-pop-toast px-5 py-2.5 rounded-full bg-gradient-to-r from-amber-500 to-emerald-500 text-white font-black text-xl shadow-2xl';
-      el.textContent = `+${points} ĐIỂM! 🏆`;
-      layer.appendChild(el);
-      setTimeout(() => el.remove(), 2700);
-    }
-
     function submitStationChallenge() {
+      if (!currentSession || !activeStationId) return;
       const team = appState.teams.find(t => t.id === currentSession.teamId);
       const st = appState.stations.find(s => s.id === activeStationId);
       if (!team || !st) return;
 
+      if (currentSession.role !== 'captain') {
+        showToast('👑 Chỉ Đội trưởng mới có quyền nộp bài!', 'warn');
+        return;
+      }
       if (team.yieldUntil && team.yieldUntil > Date.now()) {
-        showToast('🛑 Đội bạn đang bị Yield, vui lòng chờ hết thời gian phạt!', 'error');
+        showToast('🛑 Đội bạn đang bị Yield, vui lòng đợi hết thời gian phạt!', 'error');
         return;
       }
 
-      if (st.specialType === 'intersection') {
-        const check = evaluateIntersectionStatus(st, team);
-        if (!check.ok) {
-          showToast('🤝 Cần có thêm 1 đội bạn cùng đứng tại trạm Intersection!', 'error');
-          return;
-        }
-      }
-
-      const ansInput = document.getElementById('input-st-answer')?.value.trim() || '';
-      if (st.gradingMode === 'auto' || (st.gradingMode === 'hybrid' && st.answerKey)) {
-        if (ansInput.toUpperCase() !== st.answerKey.trim().toUpperCase()) {
-          showToast('❌ Đáp án chưa chính xác, hãy kiểm tra lại mật thư!', 'error');
-          return;
-        }
-      }
-
+      const answerInput = (document.getElementById('input-st-answer').value || '').trim();
       if (st.requirePhoto && !compressedPhotoBase64) {
-        showToast('📸 Vui lòng chụp hoặc tải lên ảnh minh chứng!', 'error');
+        showToast('📸 Vui lòng chụp hoặc tải lên ảnh minh chứng!', 'warn');
         return;
       }
 
-      const timeStr = new Date().toTimeString().slice(0, 8);
+      const subRecord = {
+        id: 'sub_' + Date.now(),
+        teamId: team.id,
+        teamName: team.name,
+        stationId: st.id,
+        stationTitle: st.title,
+        answer: answerInput,
+        photo: compressedPhotoBase64,
+        points: st.points,
+        status: 'pending',
+        submittedAt: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
+      };
+
       if (st.gradingMode === 'auto') {
+        const expected = (st.answerKey || '').trim().toUpperCase();
+        if (expected && answerInput.toUpperCase() !== expected) {
+          showToast('❌ Đáp án chưa chính xác, hãy thử lại!', 'error');
+          return;
+        }
+        subRecord.status = 'approved';
         if (!team.completedStations.includes(st.id)) team.completedStations.push(st.id);
-        team.score += Number(st.points || 0);
+        team.score = (team.score || 0) + Number(st.points || 0);
         if (team.uturnStationId === st.id) team.uturnStationId = null;
-        triggerScoreBurst(st.points);
-        broadcastCloudPacket({ type: 'full_state_sync', state: appState });
-        showToast(`🎉 Hoàn thành ${st.title} lúc ${timeStr}!`, 'success');
+        triggerFloatingScoreToast(st.points);
+        showToast('🎉 Chính xác! Đã cộng điểm và mở khóa trạm tiếp theo!', 'success');
       } else {
-        const subObj = {
-          id: 'sub_' + Date.now(),
-          teamId: team.id,
-          teamName: team.name,
-          stationId: st.id,
-          stationTitle: st.title,
-          answer: ansInput,
-          photo: compressedPhotoBase64,
-          points: Number(st.points || 0),
-          submittedAt: timeStr,
-          status: 'pending'
-        };
-        appState.submissions.unshift(subObj);
-        broadcastCloudPacket({ type: 'submission_new', submission: subObj });
-        showToast(`📨 Đã gửi minh chứng lúc ${timeStr} chờ BTC duyệt điểm!`, 'info');
+        showToast('📨 Đã gửi bài cho Ban Tổ Chức chấm điểm!', 'info');
       }
 
-      persistAppState();
+      appState.submissions.unshift(subRecord);
+      pushStateToCloud('submit');
       closeModal('modal-station');
       refreshPlayerHub();
     }
 
     // =========================================================
-    // 7. POPUP BẢNG XẾP HẠNG, NHÓM CHAT CHUNG & TRỢ LÝ GPT
+    // 7. POPUP BXH, CHAT & TRỢ LÝ GPT / AI BÊN PHẢI
     // =========================================================
     function openLeaderboardModal() {
-      const sorted = [...appState.teams].sort((a, b) => b.score - a.score || b.completedStations.length - a.completedStations.length);
-      const now = Date.now();
-      document.getElementById('leaderboard-list').innerHTML = sorted.map((t, i) => {
-        const yieldTag = (t.yieldUntil && t.yieldUntil > now) ? '<span class="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-700 font-black text-[10px]">🛑 BỊ YIELD</span>' : '';
-        const uturnTag = t.uturnStationId ? '<span class="px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-700 font-black text-[10px]">↩️ BỊ U-TURN</span>' : '';
-        return `
-          <div class="p-3 rounded-2xl sub-panel flex items-center justify-between gap-2">
-            <div class="flex items-center gap-2.5 min-w-0">
-              <div class="w-7 h-7 rounded-xl font-black text-xs flex items-center justify-center text-white shrink-0" style="background:${t.color}">${i + 1}</div>
-              <div class="min-w-0">
-                <div class="font-black text-xs truncate flex items-center gap-1.5">${t.name} ${yieldTag} ${uturnTag}</div>
-                <div class="text-[11px] text-muted">Hoàn thành ${t.completedStations.length}/${appState.stations.length} trạm</div>
-              </div>
+      const list = document.getElementById('leaderboard-list');
+      const sorted = [...appState.teams].sort((a, b) => (b.score || 0) - (a.score || 0));
+      list.innerHTML = sorted.map((t, i) => `
+        <div class="p-3.5 rounded-2xl sub-panel flex items-center justify-between gap-3">
+          <div class="flex items-center gap-2.5">
+            <span class="w-7 h-7 rounded-xl font-black text-xs flex items-center justify-center text-white" style="background:${t.color}">#${i + 1}</span>
+            <div>
+              <div class="font-black text-xs">${t.name}</div>
+              <div class="text-[11px] text-muted">Đã qua ${(t.completedStations || []).length}/${appState.stations.length} trạm</div>
             </div>
-            <div class="font-black text-sm text-amber-600 shrink-0">${t.score} đ</div>
           </div>
-        `;
-      }).join('');
+          <div class="font-black text-sm text-amber-600">${t.score || 0} đ</div>
+        </div>
+      `).join('');
       openModal('modal-leaderboard');
     }
 
     function openChatModal() {
-      const dot = document.getElementById('chat-unread-dot');
-      if (dot) dot.classList.add('hidden');
+      document.getElementById('chat-unread-dot').classList.add('hidden');
       renderChatMessages();
       openModal('modal-chat');
-    }
-
-    let aiHistory = [];
-
-    function openAiAssistantModal() {
-      openModal('modal-ai-gpt');
-    }
-
-    function appendAiBubble(role, text) {
-      const box = document.getElementById('ai-chat-messages');
-      const div = document.createElement('div');
-      div.className = role === 'user'
-        ? 'p-3 rounded-2xl bg-blue-600 text-white ml-6 leading-relaxed'
-        : 'p-3 rounded-2xl sub-panel mr-4 leading-relaxed whitespace-pre-line';
-      div.textContent = text;
-      box.appendChild(div);
-      box.scrollTop = box.scrollHeight;
-      return div;
-    }
-
-    async function sendAiAssistantMessage() {
-      const inp = document.getElementById('ai-input-box');
-      const btn = document.getElementById('btn-ai-send');
-      const prompt = inp.value.trim();
-      if (!prompt) return;
-
-      inp.value = '';
-      appendAiBubble('user', prompt);
-      const loadingBubble = appendAiBubble('model', '⏳ Đang suy nghĩ...');
-      btn.disabled = true;
-
-      const team = currentSession ? appState.teams.find(t => t.id === currentSession.teamId) : null;
-      const contextInfo = team
-        ? `Đội hiện tại: ${team.name}, điểm: ${team.score}, đã xong ${team.completedStations.length}/${appState.stations.length} trạm.`
-        : 'Chưa đăng nhập đội.';
-
-      aiHistory.push({
-        role: 'user',
-        parts: [{ text: `[Ngữ cảnh: ${contextInfo}] ${prompt}` }]
-      });
-
-      try {
-        const apiKey = '';
-        const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 8000);
-        const res = await fetch(apiUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            systemInstruction: {
-              parts: [{ text: 'Bạn là trợ lý AI của trò chơi Amazing Race. Trả lời ngắn gọn, hào hứng, bằng tiếng Việt, không tiết lộ đáp án mật khẩu trạm.' }]
-            },
-            contents: aiHistory
-          })
-        });
-        clearTimeout(timer);
-        const data = await res.json();
-        const reply = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-        if (reply) {
-          aiHistory.push({ role: 'model', parts: [{ text: reply }] });
-          loadingBubble.textContent = reply;
-        } else {
-          loadingBubble.textContent = '⚠️ Chưa nhận được phản hồi từ AI. Hãy thử lại sau giây lát.';
-        }
-      } catch (err) {
-        aiHistory.pop();
-        loadingBubble.textContent = '💡 Gợi ý nhanh: Hãy kiểm tra bán kính trạm trên bản đồ, phối hợp đội bạn ở trạm Intersection hoặc nhắn BTC qua kênh Chat.';
-      } finally {
-        btn.disabled = false;
-      }
     }
 
     function renderChatMessages() {
       const box = document.getElementById('chat-messages-list');
       box.innerHTML = appState.chatMessages.map(m => `
-        <div class="p-2.5 rounded-2xl sub-panel space-y-0.5">
+        <div class="p-3 rounded-2xl sub-panel space-y-1">
           <div class="flex items-center justify-between text-[10px] font-extrabold text-blue-600">
-            <span>${escapeHtml(m.sender)} (${escapeHtml(m.teamName)})</span>
-            <span class="text-muted">${escapeHtml(m.time)}</span>
+            <span>${m.sender} (${m.teamName})</span>
+            <span class="text-muted">${m.time}</span>
           </div>
-          <div class="text-xs">${escapeHtml(m.text)}</div>
+          <div class="text-xs leading-relaxed">${m.text}</div>
         </div>
       `).join('');
       box.scrollTop = box.scrollHeight;
     }
 
     function sendChatMessage() {
-      const inp = document.getElementById('chat-input-box');
-      const txt = inp.value.trim();
-      if (!txt) return;
+      const input = document.getElementById('chat-input-box');
+      const text = (input.value || '').trim();
+      if (!text) return;
       const team = currentSession ? appState.teams.find(t => t.id === currentSession.teamId) : null;
-      const chatItem = {
-        id: 'm_' + Date.now(),
+      appState.chatMessages.push({
+        id: 'msg_' + Date.now(),
         sender: currentSession ? currentSession.playerName : 'Ban Tổ Chức',
         teamName: team ? team.name : 'BTC',
-        text: txt,
-        time: new Date().toTimeString().slice(0, 5)
-      };
-      appState.chatMessages.push(chatItem);
-      inp.value = '';
-      persistAppState();
+        text,
+        time: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
+      });
+      input.value = '';
       renderChatMessages();
-      broadcastCloudPacket({ type: 'chat_msg', chat: chatItem });
+      pushStateToCloud('chat');
+    }
+
+    function openAiAssistantModal() {
+      openModal('modal-ai-gpt');
+    }
+
+    function sendAiAssistantMessage() {
+      const input = document.getElementById('ai-input-box');
+      const box = document.getElementById('ai-chat-messages');
+      const prompt = (input.value || '').trim();
+      if (!prompt) return;
+      input.value = '';
+
+      box.innerHTML += `<div class="p-3 rounded-2xl bg-blue-600 text-white ml-6 text-xs leading-relaxed">${prompt}</div>`;
+      const q = prompt.toLowerCase();
+      let reply = 'Mẹo đường đua: Hãy giữ đội hình di chuyển gọn, kiểm tra bán kính trạm trên bản đồ và chuẩn bị sẵn ảnh chụp rõ nét trước khi Đội trưởng bấm nộp bài!';
+      if (q.includes('yield')) {
+        reply = '🛑 Thẻ Yield buộc 1 đội đối thủ phải đứng yên chờ hết 5 phút trước khi được phép nộp bài tại trạm.';
+      } else if (q.includes('u-turn') || q.includes('uturn')) {
+        reply = '↩️ Thẻ U-Turn bắt buộc đội bị chỉ định phải quay lại hoàn thành thêm nhánh thử thách phụ của trạm.';
+      } else if (q.includes('intersection')) {
+        reply = '🤝 Trạm Intersection yêu cầu 2 đội thi cùng tập hợp trong vòng bán kính trạm để hợp tác giải thử thách.';
+      } else if (q.includes('gps') || q.includes('vị trí')) {
+        reply = '📍 Trên Safari iPhone, hãy bấm biểu tượng aA / 🔒 trên thanh địa chỉ → Cài đặt trang web → Vị trí → Cho phép để cập nhật GPS trực tiếp.';
+      }
+      box.innerHTML += `<div class="p-3 rounded-2xl sub-panel mr-4 text-xs leading-relaxed">${reply}</div>`;
+      box.scrollTop = box.scrollHeight;
     }
 
     // =========================================================
-    // 8. CỔNG QUẢN TRỊ BAN TỔ CHỨC (BTC)
+    // 8. CỔNG QUẢN TRỊ BTC (MỞ BẰNG LỆNH KÍN)
     // =========================================================
-    function openBtcAdminView() {
+    function openBtcLoginPrompt() {
+      document.getElementById('input-btc-password').value = '';
+      openModal('modal-btc-login');
+    }
+
+    function verifyBtcPassword() {
+      const pass = (document.getElementById('input-btc-password').value || '').trim();
+      if (pass !== (appState.config.btcPassword || 'admin2026')) {
+        showToast('❌ Mật khẩu Ban Tổ Chức không đúng!', 'error');
+        return;
+      }
+      closeModal('modal-btc-login');
       showStep('btc-admin-view');
+      loadBtcAdminData();
       switchBtcTab(1);
-      populateBtcGeneralForm();
-      renderBtcTeamsList();
-      renderBtcStationsList();
     }
 
     function exitBtcAdmin() {
@@ -1960,8 +1690,7 @@
     function switchBtcTab(tabNum) {
       [1, 2, 3].forEach(n => {
         document.getElementById(`btc-tab-${n}`).classList.toggle('hidden', n !== tabNum);
-        const btn = document.getElementById(`btc-tab-btn-${n}`);
-        btn.className = n === tabNum
+        document.getElementById(`btc-tab-btn-${n}`).className = n === tabNum
           ? 'py-3 rounded-2xl bg-blue-600 text-white font-black text-xs shadow'
           : 'py-3 rounded-2xl sub-panel font-black text-xs';
       });
@@ -1971,37 +1700,37 @@
       }
     }
 
-    function populateBtcGeneralForm() {
-      const c = appState.config;
-      document.getElementById('admin-event-name').value = c.eventName;
-      document.getElementById('admin-event-code').value = c.eventCode;
-      document.getElementById('admin-center-coords').value = `${c.centerLat}, ${c.centerLng}`;
-      document.getElementById('admin-logo-value').value = c.logoValue;
-      document.getElementById('admin-unlock-mode').value = c.unlockMode;
-      document.getElementById('admin-intro-text').value = c.introText;
-      document.getElementById('admin-night-start').value = c.nightStart;
-      document.getElementById('admin-night-end').value = c.nightEnd;
+    function loadBtcAdminData() {
+      document.getElementById('admin-event-name').value = appState.config.eventName || '';
+      document.getElementById('admin-event-code').value = appState.config.eventCode || 'RACE2026';
+      document.getElementById('admin-center-coords').value = `${appState.config.centerLat}, ${appState.config.centerLng}`;
+      document.getElementById('admin-logo-value').value = appState.config.logoValue || '🏁';
+      document.getElementById('admin-unlock-mode').value = appState.config.unlockMode || 'sequential';
+      document.getElementById('admin-intro-text').value = appState.config.introText || '';
+      document.getElementById('admin-night-start').value = appState.config.nightStart ?? 18;
+      document.getElementById('admin-night-end').value = appState.config.nightEnd ?? 6;
       refreshQrPreview();
+      renderAdminTeamsList();
+      renderAdminStationsList();
     }
 
     function refreshQrPreview() {
-      const code = document.getElementById('admin-event-code').value.trim().toUpperCase() || appState.config.eventCode;
-      const baseUrl = window.location.href.split('?')[0].split('#')[0];
+      const code = (document.getElementById('admin-event-code').value || appState.config.eventCode || 'RACE2026').trim().toUpperCase();
+      const baseUrl = window.location.href.split('#')[0].split('?')[0];
       const inviteUrl = `${baseUrl}?code=${encodeURIComponent(code)}`;
       document.getElementById('admin-invite-link-text').textContent = inviteUrl;
-      document.getElementById('admin-qr-preview').src =
-        `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(inviteUrl)}`;
+      document.getElementById('admin-qr-preview').src = `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(inviteUrl)}`;
     }
 
     function copyInviteLink() {
-      const txt = document.getElementById('admin-invite-link-text').textContent;
-      const temp = document.createElement('textarea');
-      temp.value = txt;
-      document.body.appendChild(temp);
-      temp.select();
+      const text = document.getElementById('admin-invite-link-text').textContent;
+      const tmp = document.createElement('textarea');
+      tmp.value = text;
+      document.body.appendChild(tmp);
+      tmp.select();
       document.execCommand('copy');
-      temp.remove();
-      showToast('📋 Đã sao chép đường dẫn mời tham gia!', 'success');
+      tmp.remove();
+      showToast('📋 Đã sao chép link tham dự chương trình!', 'success');
     }
 
     function handleLogoUpload(event) {
@@ -2009,72 +1738,56 @@
       if (!file) return;
       const reader = new FileReader();
       reader.onload = (e) => {
-        const img = new Image();
-        img.onload = () => {
-          const canvas = document.createElement('canvas');
-          canvas.width = 160;
-          canvas.height = 160;
-          canvas.getContext('2d').drawImage(img, 0, 0, 160, 160);
-          document.getElementById('admin-logo-value').value = canvas.toDataURL('image/png');
-          showToast('🖼️ Đã tải ảnh logo lên! Nhớ bấm Lưu Cài Đặt.', 'info');
-        };
-        img.src = e.target.result;
+        document.getElementById('admin-logo-value').value = e.target.result;
+        showToast('🖼️ Đã tải ảnh Logo lên!', 'success');
       };
       reader.readAsDataURL(file);
     }
 
     function saveBtcGeneralSettings() {
-      const c = appState.config;
-      c.eventName = document.getElementById('admin-event-name').value.trim() || 'AMAZING RACE 2026';
-      c.eventCode = document.getElementById('admin-event-code').value.trim().toUpperCase() || 'RACE2026';
-      c.logoValue = document.getElementById('admin-logo-value').value.trim() || '🏁';
-      c.unlockMode = document.getElementById('admin-unlock-mode').value;
-      c.introText = document.getElementById('admin-intro-text').value;
-      c.nightStart = Number(document.getElementById('admin-night-start').value || 18);
-      c.nightEnd = Number(document.getElementById('admin-night-end').value || 6);
-
+      appState.config.eventName = document.getElementById('admin-event-name').value.trim() || 'AMAZING RACE 2026';
+      appState.config.eventCode = document.getElementById('admin-event-code').value.trim().toUpperCase() || 'RACE2026';
       const coords = document.getElementById('admin-center-coords').value.split(',');
       if (coords.length === 2 && !isNaN(parseFloat(coords[0])) && !isNaN(parseFloat(coords[1]))) {
-        c.centerLat = parseFloat(coords[0].trim());
-        c.centerLng = parseFloat(coords[1].trim());
+        appState.config.centerLat = parseFloat(coords[0]);
+        appState.config.centerLng = parseFloat(coords[1]);
       }
-
+      appState.config.logoValue = document.getElementById('admin-logo-value').value.trim() || '🏁';
+      appState.config.unlockMode = document.getElementById('admin-unlock-mode').value;
+      appState.config.introText = document.getElementById('admin-intro-text').value;
+      appState.config.nightStart = Number(document.getElementById('admin-night-start').value || 18);
+      appState.config.nightEnd = Number(document.getElementById('admin-night-end').value || 6);
       const newPass = document.getElementById('admin-new-password').value.trim();
-      if (newPass) {
-        c.btcPassword = newPass;
-        document.getElementById('admin-new-password').value = '';
-      }
+      if (newPass) appState.config.btcPassword = newPass;
 
-      applyBrandingToHeader();
-      applyAdaptiveTheme();
+      applyBrandingAndLogo();
+      applyThemeAutomatically();
       refreshQrPreview();
-      persistAppState();
-      connectRealtimeCloudChannel(true);
-      broadcastCloudPacket({ type: 'full_state_sync', state: appState });
-      showToast('✅ Đã lưu & đồng bộ cài đặt tới mọi thiết bị!', 'success');
+      pushStateToCloud('config');
+      showToast('💾 Đã lưu & đồng bộ cài đặt BTC!', 'success');
     }
 
-    function renderBtcTeamsList() {
+    function renderAdminTeamsList() {
       const container = document.getElementById('admin-teams-list');
       container.innerHTML = appState.teams.map((t, idx) => `
         <div class="p-3 rounded-2xl sub-panel grid grid-cols-1 sm:grid-cols-4 gap-2 items-center">
-          <input type="text" value="${escapeHtml(t.name)}" onchange="appState.teams[${idx}].name=this.value" class="input-field px-3 py-2 rounded-xl text-xs font-bold sm:col-span-2" />
-          <input type="text" value="${escapeHtml(t.captainPass)}" onchange="appState.teams[${idx}].captainPass=this.value" placeholder="Mật khẩu đội" class="input-field px-3 py-2 rounded-xl text-xs font-bold" />
-          <div class="flex items-center justify-between gap-2">
-            <span class="text-xs font-black text-amber-600">${t.score} đ</span>
-            <button onclick="appState.teams.splice(${idx},1); renderBtcTeamsList()" class="px-2.5 py-1.5 rounded-xl bg-rose-500/15 text-rose-600 font-bold text-xs">Xóa</button>
+          <input value="${t.name}" onchange="appState.teams[${idx}].name=this.value" class="input-field px-3 py-2 rounded-xl text-xs font-bold" />
+          <div class="flex items-center gap-2">
+            <input type="color" value="${t.color}" onchange="appState.teams[${idx}].color=this.value" class="w-9 h-9 rounded-lg cursor-pointer" />
+            <input value="${t.captainPass}" onchange="appState.teams[${idx}].captainPass=this.value" placeholder="Mật khẩu ĐT" class="input-field flex-1 px-3 py-2 rounded-xl text-xs font-bold" />
           </div>
+          <div class="text-xs font-extrabold">Điểm: ${t.score || 0}đ</div>
+          <button onclick="appState.teams.splice(${idx},1);renderAdminTeamsList()" class="px-3 py-2 rounded-xl bg-rose-500/15 text-rose-600 font-extrabold text-xs">🗑️ Xóa đội</button>
         </div>
       `).join('');
     }
 
     function addNewTeam() {
-      const id = 'team_' + Date.now();
       appState.teams.push({
-        id,
+        id: 'team_' + Date.now(),
         name: `Đội Mới ${appState.teams.length + 1}`,
         color: '#8b5cf6',
-        captainPass: String(1000 + appState.teams.length * 111),
+        captainPass: '1234',
         score: 0,
         completedStations: [],
         usedSpecialCards: [],
@@ -2082,258 +1795,159 @@
         uturnStationId: null,
         gpsMembers: {}
       });
-      renderBtcTeamsList();
+      renderAdminTeamsList();
     }
 
-    function moveStationOrder(idx, newPosOneBased) {
-      const targetIdx = Math.max(0, Math.min(appState.stations.length - 1, Number(newPosOneBased) - 1));
-      if (targetIdx === idx || isNaN(targetIdx)) return;
-      const [moved] = appState.stations.splice(idx, 1);
-      appState.stations.splice(targetIdx, 0, moved);
-      renderBtcStationsList();
-      showToast(`🔄 Đã chuyển trạm sang vị trí #${targetIdx + 1}`, 'info');
-    }
-
-    function toggleStationAssignedTeam(stIdx, teamId) {
-      const st = appState.stations[stIdx];
-      if (!st.assignedTeams) st.assignedTeams = [];
-      const pos = st.assignedTeams.indexOf(teamId);
-      if (pos >= 0) st.assignedTeams.splice(pos, 1);
-      else st.assignedTeams.push(teamId);
-    }
-
-    function handleStationAttachment(stIdx, event) {
-      const file = event.target.files?.[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        appState.stations[stIdx].attachedFileName = file.name;
-        appState.stations[stIdx].attachedFileData = e.target.result;
-        renderBtcStationsList();
-        showToast(`📎 Đã đính kèm tệp "${file.name}"`, 'success');
-      };
-      reader.readAsDataURL(file);
-    }
-
-    function renderBtcStationsList() {
+    function renderAdminStationsList() {
       const container = document.getElementById('admin-stations-list');
       container.innerHTML = appState.stations.map((st, idx) => `
         <div class="glass-card rounded-3xl p-4 space-y-3">
-          <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-300/40">
-            <div class="flex items-center gap-1.5">
-              <span class="px-2.5 py-1 rounded-xl bg-blue-600 text-white font-black text-xs">#${idx + 1}</span>
-              <button onclick="moveStationOrder(${idx}, ${idx})" class="px-2 py-1 rounded-lg sub-panel text-xs font-bold" title="Đưa lên">⬆️</button>
-              <button onclick="moveStationOrder(${idx}, ${idx + 2})" class="px-2 py-1 rounded-lg sub-panel text-xs font-bold" title="Đưa xuống">⬇️</button>
-              <input type="number" min="1" max="${appState.stations.length}" value="${idx + 1}" onchange="moveStationOrder(${idx}, this.value)" class="input-field w-14 px-2 py-1 rounded-lg text-xs font-black text-center" title="Nhập số thứ tự" />
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <span class="px-2.5 py-1 rounded-xl bg-blue-600 text-white font-black text-xs">Trạm #${idx + 1}</span>
+              <button onclick="moveStationOrder(${idx}, -1)" class="px-2 py-1 rounded-lg sub-panel text-xs font-bold">⬆️</button>
+              <button onclick="moveStationOrder(${idx}, 1)" class="px-2 py-1 rounded-lg sub-panel text-xs font-bold">⬇️</button>
             </div>
-            <button onclick="appState.stations.splice(${idx},1); renderBtcStationsList()" class="px-3 py-1 rounded-xl bg-rose-500/15 text-rose-600 font-extrabold text-xs">🗑️ Xóa Trạm</button>
+            <button onclick="appState.stations.splice(${idx},1);renderAdminStationsList()" class="px-2.5 py-1 rounded-xl bg-rose-500/15 text-rose-600 font-extrabold text-xs">🗑️ Xóa trạm</button>
           </div>
-
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <div>
-              <label class="block text-[11px] font-extrabold mb-1">Tên Trạm</label>
-              <input type="text" value="${escapeHtml(st.title)}" onchange="appState.stations[${idx}].title=this.value" class="input-field w-full px-3 py-2 rounded-xl text-xs font-bold" />
-            </div>
+            <input value="${st.title}" onchange="appState.stations[${idx}].title=this.value" placeholder="Tên trạm" class="input-field px-3 py-2 rounded-xl text-xs font-bold" />
+            <input value="${st.lat}, ${st.lng}" onchange="const p=this.value.split(',');if(p.length===2){appState.stations[${idx}].lat=parseFloat(p[0]);appState.stations[${idx}].lng=parseFloat(p[1]);}" placeholder="Lat, Lng" class="input-field px-3 py-2 rounded-xl text-xs font-bold" />
             <div class="grid grid-cols-2 gap-2">
-              <div>
-                <label class="block text-[11px] font-extrabold mb-1">Vĩ độ (Lat)</label>
-                <input type="number" step="any" value="${st.lat}" onchange="appState.stations[${idx}].lat=parseFloat(this.value)" class="input-field w-full px-3 py-2 rounded-xl text-xs font-bold" />
-              </div>
-              <div>
-                <label class="block text-[11px] font-extrabold mb-1">Kinh độ (Lng)</label>
-                <input type="number" step="any" value="${st.lng}" onchange="appState.stations[${idx}].lng=parseFloat(this.value)" class="input-field w-full px-3 py-2 rounded-xl text-xs font-bold" />
-              </div>
+              <input type="number" value="${st.points}" onchange="appState.stations[${idx}].points=Number(this.value)" placeholder="Điểm" class="input-field px-3 py-2 rounded-xl text-xs font-bold" />
+              <input type="number" value="${st.radius}" onchange="appState.stations[${idx}].radius=Number(this.value)" placeholder="Bán kính (m)" class="input-field px-3 py-2 rounded-xl text-xs font-bold" />
             </div>
+            <select onchange="appState.stations[${idx}].gradingMode=this.value" class="input-field px-3 py-2 rounded-xl text-xs font-bold">
+              <option value="auto" ${st.gradingMode === 'auto' ? 'selected' : ''}>Chấm tự động theo mật mã</option>
+              <option value="manual" ${st.gradingMode === 'manual' ? 'selected' : ''}>BTC chấm thủ công</option>
+              <option value="hybrid" ${st.gradingMode === 'hybrid' ? 'selected' : ''}>Kết hợp mật mã & BTC</option>
+            </select>
           </div>
-
-          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            <div>
-              <label class="block text-[11px] font-extrabold mb-1">Bán kính (m)</label>
-              <input type="number" value="${st.radius}" onchange="appState.stations[${idx}].radius=Number(this.value)" class="input-field w-full px-3 py-2 rounded-xl text-xs font-bold" />
-            </div>
-            <div>
-              <label class="block text-[11px] font-extrabold mb-1">Điểm thưởng</label>
-              <input type="number" value="${st.points}" onchange="appState.stations[${idx}].points=Number(this.value)" class="input-field w-full px-3 py-2 rounded-xl text-xs font-bold" />
-            </div>
-            <div>
-              <label class="block text-[11px] font-extrabold mb-1">Chấm điểm</label>
-              <select onchange="appState.stations[${idx}].gradingMode=this.value" class="input-field w-full px-2.5 py-2 rounded-xl text-xs font-bold">
-                <option value="auto" ${st.gradingMode==='auto'?'selected':''}>Máy tự chấm</option>
-                <option value="manual" ${st.gradingMode==='manual'?'selected':''}>BTC chấm tay</option>
-                <option value="hybrid" ${st.gradingMode==='hybrid'?'selected':''}>Kết hợp (Mix)</option>
-              </select>
-            </div>
-            <div>
-              <label class="block text-[11px] font-extrabold mb-1">Loại trạm</label>
-              <select onchange="appState.stations[${idx}].specialType=this.value" class="input-field w-full px-2.5 py-2 rounded-xl text-xs font-bold">
-                <option value="none" ${st.specialType==='none'?'selected':''}>Trạm thường</option>
-                <option value="uturn_yield" ${st.specialType==='uturn_yield'?'selected':''}>Yield & U-Turn</option>
-                <option value="intersection" ${st.specialType==='intersection'?'selected':''}>Intersection</option>
-                <option value="fast_forward" ${st.specialType==='fast_forward'?'selected':''}>Fast Forward</option>
-              </select>
-            </div>
-          </div>
-
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <div>
-              <label class="block text-[11px] font-extrabold mb-1">Đáp án tự động (nếu có)</label>
-              <input type="text" value="${escapeHtml(st.answerKey || '')}" onchange="appState.stations[${idx}].answerKey=this.value" class="input-field w-full px-3 py-2 rounded-xl text-xs font-bold" />
-            </div>
-            <div>
-              <label class="block text-[11px] font-extrabold mb-1">Link Ảnh / Video nhúng (YouTube, MP4)</label>
-              <input type="text" value="${escapeHtml(st.mediaUrl || '')}" onchange="appState.stations[${idx}].mediaUrl=this.value" placeholder="https://youtube.com/watch?v=... hoặc link ảnh" class="input-field w-full px-3 py-2 rounded-xl text-xs font-semibold" />
-            </div>
-          </div>
-
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <div>
-              <label class="block text-[11px] font-extrabold mb-1">Link Google Drive đính kèm</label>
-              <input type="text" value="${escapeHtml(st.driveLink || '')}" onchange="appState.stations[${idx}].driveLink=this.value" placeholder="https://drive.google.com/..." class="input-field w-full px-3 py-2 rounded-xl text-xs font-semibold" />
-            </div>
-            <div>
-              <label class="block text-[11px] font-extrabold mb-1">Đính kèm tệp trực tiếp từ máy</label>
-              <div class="flex items-center gap-2">
-                <label class="px-3 py-2 rounded-xl sub-panel text-xs font-extrabold cursor-pointer">
-                  📎 Chọn tệp
-                  <input type="file" onchange="handleStationAttachment(${idx}, event)" class="hidden" />
-                </label>
-                <span class="text-[11px] text-muted truncate">${escapeHtml(st.attachedFileName || 'Chưa có tệp')}</span>
-              </div>
-            </div>
-          </div>
-
-          <div>
-            <label class="block text-[11px] font-extrabold mb-1">Nội dung mật thư / Đề bài trạm</label>
-            <textarea rows="2" onchange="appState.stations[${idx}].description=this.value" class="input-field w-full p-2.5 rounded-xl text-xs">${escapeHtml(st.description)}</textarea>
-          </div>
-
-          <div class="flex flex-wrap items-center gap-2 text-[11px]">
-            <span class="font-extrabold">Áp dụng cho đội (bỏ trống = tất cả):</span>
-            ${appState.teams.map(t => `
-              <label class="inline-flex items-center gap-1 px-2 py-1 rounded-lg sub-panel cursor-pointer">
-                <input type="checkbox" ${(st.assignedTeams || []).includes(t.id) ? 'checked' : ''} onchange="toggleStationAssignedTeam(${idx}, '${t.id}')" />
-                <span>${escapeHtml(t.name)}</span>
-              </label>
-            `).join('')}
+          <input value="${st.answerKey || ''}" onchange="appState.stations[${idx}].answerKey=this.value" placeholder="Đáp án / Mật mã trạm (nếu có)" class="input-field w-full px-3 py-2 rounded-xl text-xs font-bold" />
+          <textarea rows="2" onchange="appState.stations[${idx}].description=this.value" placeholder="Đề bài & mật thư trạm..." class="input-field w-full p-2.5 rounded-xl text-xs">${st.description}</textarea>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <input value="${st.mediaUrl || ''}" onchange="appState.stations[${idx}].mediaUrl=this.value" placeholder="Link Ảnh hoặc Video YouTube/MP4 nhúng trực tiếp" class="input-field px-3 py-2 rounded-xl text-xs" />
+            <input value="${st.driveLink || ''}" onchange="appState.stations[${idx}].driveLink=this.value" placeholder="Link Google Drive tư liệu" class="input-field px-3 py-2 rounded-xl text-xs" />
           </div>
         </div>
       `).join('');
     }
 
+    function moveStationOrder(idx, dir) {
+      const target = idx + dir;
+      if (target < 0 || target >= appState.stations.length) return;
+      const tmp = appState.stations[idx];
+      appState.stations[idx] = appState.stations[target];
+      appState.stations[target] = tmp;
+      renderAdminStationsList();
+    }
+
     function addNewStation() {
-      const c = getEventCenterCoords();
+      const center = getEventCenterCoords();
       appState.stations.push({
         id: 'st_' + Date.now(),
         title: `Trạm ${appState.stations.length + 1}: Thử Thách Mới`,
-        lat: Number((c.lat + (Math.random() - 0.5) * 0.004).toFixed(5)),
-        lng: Number((c.lng + (Math.random() - 0.5) * 0.004).toFixed(5)),
+        lat: center.lat + (Math.random() - 0.5) * 0.006,
+        lng: center.lng + (Math.random() - 0.5) * 0.006,
         radius: 120,
         points: 100,
         gradingMode: 'auto',
         specialType: 'none',
-        answerKey: 'OK',
+        answerKey: 'CHIEN THANG',
         requirePhoto: true,
-        description: 'Nhập mô tả thử thách tại trạm...',
+        description: 'Nhập nội dung thử thách cho trạm mới...',
         mediaUrl: '',
         driveLink: '',
         attachedFileName: '',
         attachedFileData: '',
         assignedTeams: []
       });
-      renderBtcStationsList();
+      renderAdminStationsList();
     }
 
     function renderBtcRadarMap() {
       const center = getEventCenterCoords();
       if (!btcRadarMap) {
-        btcRadarMap = L.map('btc-radar-map').setView([center.lat, center.lng], 16);
-        applyMapTileLayers(btcRadarMap, false);
+        btcRadarMap = L.map('btc-radar-map').setView([center.lat, center.lng], 15);
+        L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+          maxZoom: 19
+        }).addTo(btcRadarMap);
+        L.tileLayer('https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', {
+          maxZoom: 19
+        }).addTo(btcRadarMap);
         radarLayersGroup = L.layerGroup().addTo(btcRadarMap);
       }
-      setTimeout(() => btcRadarMap.invalidateSize(), 150);
-      setTimeout(() => btcRadarMap.invalidateSize(), 500);
+      setTimeout(() => btcRadarMap.invalidateSize(), 200);
       radarLayersGroup.clearLayers();
 
-      const boundsPoints = [];
+      const statusRows = [];
       appState.stations.forEach((st, idx) => {
-        L.circle([st.lat, st.lng], { radius: st.radius, color: '#2563eb', fillOpacity: 0.12 }).addTo(radarLayersGroup);
-        L.marker([st.lat, st.lng]).bindPopup(`<b>#${idx + 1} ${escapeHtml(st.title)}</b>`).addTo(radarLayersGroup);
-        boundsPoints.push([st.lat, st.lng]);
+        const icon = L.divIcon({
+          className: '',
+          html: `<div style="background:#0f172a;color:#fff;padding:2px 7px;border-radius:999px;font-weight:900;font-size:11px;border:2px solid #f59e0b;">T${idx + 1}</div>`
+        });
+        L.marker([st.lat, st.lng], { icon }).addTo(radarLayersGroup);
       });
 
-      const statusCards = [];
       appState.teams.forEach(team => {
         const members = Object.values(team.gpsMembers || {});
         members.forEach(m => {
-          const pin = L.divIcon({
-            className: 'btc-mem-pin',
-            html: `<div style="background:${team.color};color:#fff;padding:2px 8px;border-radius:999px;font-size:10px;font-weight:900;white-space:nowrap;border:2px solid #fff;box-shadow:0 3px 8px rgba(0,0,0,0.35);">${escapeHtml(team.name)}: ${escapeHtml(m.name)}</div>`,
-            iconAnchor: [30, 12]
+          const mIcon = L.divIcon({
+            className: '',
+            html: `<div style="background:${team.color};color:#fff;padding:3px 8px;border-radius:999px;font-weight:800;font-size:11px;border:2px solid #fff;white-space:nowrap;">${m.role === 'captain' ? '👑' : '🏃'} ${m.name}</div>`
           });
-          L.marker([m.lat, m.lng], { icon: pin }).addTo(radarLayersGroup);
-          boundsPoints.push([m.lat, m.lng]);
+          L.marker([m.lat, m.lng], { icon: mIcon }).addTo(radarLayersGroup);
+          statusRows.push(`
+            <div class="p-2.5 rounded-xl sub-panel flex items-center justify-between">
+              <div><b style="color:${team.color}">${team.name}</b> • ${m.name}</div>
+              <span class="text-[11px] text-muted">${m.lat.toFixed(4)}, ${m.lng.toFixed(4)}</span>
+            </div>
+          `);
         });
-        statusCards.push(`
-          <div class="p-3 rounded-2xl sub-panel">
-            <div class="font-black" style="color:${team.color}">${escapeHtml(team.name)} (${members.length} GPS)</div>
-            <div class="text-[11px] text-muted mt-0.5">${members.length ? members.map(m => `${escapeHtml(m.name)} (${m.lat.toFixed(4)}, ${m.lng.toFixed(4)})`).join(' • ') : 'Chưa có thiết bị bật GPS'}</div>
-          </div>
-        `);
       });
-      if (boundsPoints.length > 1) {
-        try { btcRadarMap.fitBounds(boundsPoints, { padding: [36, 36], maxZoom: 17 }); } catch (_) {}
-      }
-      document.getElementById('btc-live-members-status').innerHTML = statusCards.join('');
+
+      document.getElementById('btc-live-members-status').innerHTML = statusRows.length
+        ? statusRows.join('')
+        : '<div class="text-muted col-span-2">Chưa có thiết bị nào gửi tín hiệu GPS trực tiếp.</div>';
     }
 
     function renderBtcSubmissionsList() {
       const box = document.getElementById('btc-submissions-list');
       if (!appState.submissions.length) {
-        box.innerHTML = '<div class="text-xs text-muted text-center py-4">Chưa có bài nộp chờ duyệt.</div>';
+        box.innerHTML = '<div class="text-xs text-muted">Chưa có bài nộp nào từ các đội.</div>';
         return;
       }
       box.innerHTML = appState.submissions.map((sub, idx) => `
         <div class="p-3.5 rounded-2xl sub-panel space-y-2 text-xs">
           <div class="flex items-center justify-between">
-            <span class="font-black text-blue-600">${escapeHtml(sub.teamName)} • ${escapeHtml(sub.stationTitle)}</span>
-            <span class="text-muted">Lúc ${escapeHtml(sub.submittedAt)}</span>
+            <div class="font-black">${sub.teamName} • ${sub.stationTitle}</div>
+            <span class="px-2 py-0.5 rounded-full font-black text-[10px] ${sub.status === 'approved' ? 'bg-emerald-500/15 text-emerald-700' : 'bg-amber-500/15 text-amber-700'}">
+              ${sub.status === 'approved' ? '✅ Đã duyệt' : '⏳ Chờ chấm'}
+            </span>
           </div>
-          <div>Đáp án: <b>${escapeHtml(sub.answer || '(Không có)')}</b></div>
-          ${sub.photo ? `<img src="${escapeHtml(sub.photo)}" class="max-h-40 rounded-xl border" />` : ''}
-          <div class="flex items-center gap-2 pt-1">
-            ${sub.status === 'pending' ? `
-              <button onclick="approveSubmission(${idx})" class="px-3.5 py-2 rounded-xl bg-emerald-600 text-white font-extrabold">✅ Duyệt (+${sub.points}đ)</button>
-              <button onclick="rejectSubmission(${idx})" class="px-3.5 py-2 rounded-xl bg-rose-600 text-white font-extrabold">❌ Từ chối</button>
-            ` : `<span class="font-black ${sub.status === 'approved' ? 'text-emerald-600' : 'text-rose-600'}">${sub.status === 'approved' ? '✓ Đã cộng điểm' : '✕ Đã từ chối'}</span>`}
-          </div>
+          <div>Đáp án: <b>${sub.answer || '(Không nhập)'}</b> • Lúc ${sub.submittedAt}</div>
+          ${sub.photo ? `<img src="${sub.photo}" class="max-h-40 rounded-xl border" />` : ''}
+          ${sub.status !== 'approved' ? `
+            <button onclick="approveSubmission(${idx})" class="px-3.5 py-2 rounded-xl bg-emerald-600 text-white font-extrabold text-xs">
+              ✅ Duyệt & Cộng ${sub.points} Điểm
+            </button>
+          ` : ''}
         </div>
       `).join('');
     }
 
     function approveSubmission(idx) {
       const sub = appState.submissions[idx];
-      if (!sub || sub.status !== 'pending') return;
+      if (!sub || sub.status === 'approved') return;
       sub.status = 'approved';
       const team = appState.teams.find(t => t.id === sub.teamId);
       if (team) {
         if (!team.completedStations.includes(sub.stationId)) team.completedStations.push(sub.stationId);
-        team.score += Number(sub.points || 0);
-        if (team.uturnStationId === sub.stationId) team.uturnStationId = null;
+        team.score = (team.score || 0) + Number(sub.points || 0);
       }
-      persistAppState();
-      broadcastCloudPacket({ type: 'full_state_sync', state: appState });
+      pushStateToCloud('approve');
       renderBtcSubmissionsList();
-      showToast(`✅ Đã duyệt bài & cộng +${sub.points} điểm cho ${sub.teamName}!`, 'success');
-    }
-
-    function rejectSubmission(idx) {
-      const sub = appState.submissions[idx];
-      if (!sub) return;
-      sub.status = 'rejected';
-      persistAppState();
-      broadcastCloudPacket({ type: 'full_state_sync', state: appState });
-      renderBtcSubmissionsList();
-      showToast('❌ Đã từ chối bài nộp để đội gửi lại.', 'info');
+      showToast(`✅ Đã duyệt bài cho ${sub.teamName}!`, 'success');
     }
 
     function exportRaceConfigJson() {
@@ -2353,15 +1967,12 @@
       reader.onload = (e) => {
         try {
           const parsed = JSON.parse(e.target.result);
-          if (parsed.config && parsed.teams && parsed.stations) {
+          if (parsed && parsed.config && parsed.teams && parsed.stations) {
             appState = parsed;
-            applyBrandingToHeader();
-            populateBtcGeneralForm();
-            renderBtcTeamsList();
-            renderBtcStationsList();
-            persistAppState();
-            broadcastCloudPacket({ type: 'full_state_sync', state: appState });
-            showToast('✅ Đã khôi phục cấu hình từ tệp JSON!', 'success');
+            loadBtcAdminData();
+            applyBrandingAndLogo();
+            pushStateToCloud('import');
+            showToast('⬆️ Đã nhập cấu hình JSON thành công!', 'success');
           }
         } catch (err) {
           showToast('❌ Tệp JSON không hợp lệ!', 'error');
@@ -2371,55 +1982,62 @@
     }
 
     // =========================================================
-    // 9. TIỆN ÍCH MODAL & THÔNG BÁO TOAST
+    // 9. KHỞI CHẠY ỨNG DỤNG & LỆNH KÍN MỞ CỔNG BTC
     // =========================================================
-    function openModal(id) {
-      const el = document.getElementById(id);
-      if (el) {
-        el.classList.remove('hidden');
-        el.classList.add('flex');
-      }
-    }
-
-    function closeModal(id) {
-      const el = document.getElementById(id);
-      if (el) {
-        el.classList.add('hidden');
-        el.classList.remove('flex');
-      }
-    }
-
-    function showToast(msg, type = 'info') {
-      const container = document.getElementById('toast-container');
-      const colors = {
-        success: 'bg-emerald-600 text-white',
-        error: 'bg-rose-600 text-white',
-        info: 'bg-slate-900 text-white'
-      };
-      const div = document.createElement('div');
-      div.className = `px-4 py-2.5 rounded-2xl text-xs font-extrabold shadow-xl ${colors[type] || colors.info}`;
-      div.textContent = msg;
-      container.appendChild(div);
-      setTimeout(() => div.remove(), 3200);
-    }
-
-    // KHỞI CHẠY ỨNG DỤNG
     window.addEventListener('DOMContentLoaded', () => {
       try {
-        loadPersistedAppState();
-        applyAdaptiveTheme();
-        applyBrandingToHeader();
-        initSecretBtcTriggers();
-        connectRealtimeCloudChannel(false);
-        autoAcquireGpsSilently();
-        setInterval(() => {
-          try {
-            applyAdaptiveTheme();
-            if (currentSession) refreshPlayerHub();
-          } catch (_) {}
-        }, 1000);
-      } catch (err) {
-        showToast('⚠️ Đã khôi phục chế độ an toàn cho ứng dụng.', 'info');
+        const saved = localStorage.getItem('amazing_race_state_v4');
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (parsed && parsed.config) appState = parsed;
+        }
+      } catch (e) {}
+
+      applyBrandingAndLogo();
+      applyThemeAutomatically();
+      startCloudRealtimeListener();
+      setInterval(applyThemeAutomatically, 60000);
+      setInterval(() => {
+        if (currentSession && !document.getElementById('player-hub-view').classList.contains('hidden')) {
+          refreshPlayerHub();
+        }
+      }, 1000);
+
+      // Lệnh kín mở BTC: chạm 5 lần hoặc giữ 3 giây vào Logo
+      const logoBox = document.getElementById('nav-logo-box');
+      let tapCount = 0;
+      let tapTimer = null;
+      let holdTimer = null;
+      logoBox.addEventListener('click', () => {
+        tapCount++;
+        clearTimeout(tapTimer);
+        tapTimer = setTimeout(() => { tapCount = 0; }, 1500);
+        if (tapCount >= 5) {
+          tapCount = 0;
+          openBtcLoginPrompt();
+        }
+      });
+      logoBox.addEventListener('touchstart', () => {
+        holdTimer = setTimeout(() => openBtcLoginPrompt(), 3000);
+      });
+      logoBox.addEventListener('touchend', () => clearTimeout(holdTimer));
+
+      // Phím tắt Ctrl+Shift+B mở BTC
+      window.addEventListener('keydown', (e) => {
+        if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'b') {
+          e.preventDefault();
+          openBtcLoginPrompt();
+        }
+      });
+
+      // Đọc tham số URL (?code=... hoặc ?btc=1)
+      const params = new URLSearchParams(window.location.search);
+      const urlCode = params.get('code');
+      if (urlCode) {
+        document.getElementById('input-event-code').value = urlCode.toUpperCase();
+      }
+      if (params.get('btc') === '1' || window.location.hash === '#btc') {
+        openBtcLoginPrompt();
       }
     });
   </script>
