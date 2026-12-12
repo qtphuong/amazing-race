@@ -298,6 +298,9 @@
       <!-- BẢN ĐỒ TỔNG CHIẾM 5/10 MÀN HÌNH -->
       <div class="glass-card rounded-3xl p-2 relative">
         <div id="race-map"></div>
+        <button id="btn-toggle-map-style" onclick="toggleMapTileStyle()" class="absolute top-4 right-4 z-[400] px-3 py-1.5 rounded-xl bg-slate-900/85 text-white font-extrabold text-[11px] shadow-lg backdrop-blur">
+          🛰️ Vệ tinh
+        </button>
         <div class="mt-2 px-2 flex items-center justify-between text-[11px] text-muted">
           <span>👆 Chạm trực tiếp vào ghim trạm trên bản đồ để mở đề bài</span>
           <span id="map-mode-badge" class="font-bold text-blue-600">Chế độ: Tuần tự</span>
@@ -739,6 +742,9 @@
     let compressedPhotoBase64 = '';
     let raceMap = null;
     let btcRadarMap = null;
+    let raceBaseLayer = null;
+    let raceLabelLayer = null;
+    let mapTileStyle = 'satellite'; // 'satellite' | 'street'
     let mapLayersGroup = null;
     let radarLayersGroup = null;
     let myCurrentGps = null;
@@ -1161,13 +1167,47 @@
     // =========================================================
     // 5. BẢN ĐỒ TỔNG (5/10 MÀN HÌNH) & GIAO DIỆN ĐỘI CHƠI
     // =========================================================
+    function applyMapTileLayers(mapInstance, isPlayerMap = true) {
+      if (isPlayerMap) {
+        if (raceBaseLayer) mapInstance.removeLayer(raceBaseLayer);
+        if (raceLabelLayer) mapInstance.removeLayer(raceLabelLayer);
+      }
+      if (mapTileStyle === 'satellite') {
+        const sat = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+          maxZoom: 19,
+          attribution: 'Tiles &copy; Esri'
+        }).addTo(mapInstance);
+        const labels = L.tileLayer('https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', {
+          maxZoom: 19
+        }).addTo(mapInstance);
+        if (isPlayerMap) {
+          raceBaseLayer = sat;
+          raceLabelLayer = labels;
+        }
+      } else {
+        const street = L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{x}.png'.replace('{x}/{x}', '{x}/{y}'), {
+          maxZoom: 19,
+          attribution: '&copy; OpenStreetMap &copy; CARTO'
+        }).addTo(mapInstance);
+        if (isPlayerMap) {
+          raceBaseLayer = street;
+          raceLabelLayer = null;
+        }
+      }
+    }
+
+    function toggleMapTileStyle() {
+      mapTileStyle = mapTileStyle === 'satellite' ? 'street' : 'satellite';
+      if (raceMap) applyMapTileLayers(raceMap, true);
+      const btn = document.getElementById('btn-toggle-map-style');
+      if (btn) btn.textContent = mapTileStyle === 'satellite' ? '🛰️ Vệ tinh' : '🗺️ Bản đồ';
+    }
+
     function initPlayerMap() {
       const center = getEventCenterCoords();
       if (!raceMap) {
-        raceMap = L.map('race-map').setView([center.lat, center.lng], 15);
-        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-          attribution: '&copy; OpenStreetMap'
-        }).addTo(raceMap);
+        raceMap = L.map('race-map', { zoomControl: true }).setView([center.lat, center.lng], 16);
+        applyMapTileLayers(raceMap, true);
         mapLayersGroup = L.layerGroup().addTo(raceMap);
 
         // Cho phép chạm bản đồ để giả lập di chuyển GPS khi test trong iframe Preview
@@ -1178,7 +1218,8 @@
           }
         });
       }
-      setTimeout(() => raceMap.invalidateSize(), 200);
+      setTimeout(() => raceMap.invalidateSize(), 120);
+      setTimeout(() => raceMap.invalidateSize(), 500);
     }
 
     function getVisibleStationsForTeam(team) {
@@ -2038,13 +2079,12 @@
     function renderBtcRadarMap() {
       const center = getEventCenterCoords();
       if (!btcRadarMap) {
-        btcRadarMap = L.map('btc-radar-map').setView([center.lat, center.lng], 15);
-        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-          attribution: '&copy; OpenStreetMap'
-        }).addTo(btcRadarMap);
+        btcRadarMap = L.map('btc-radar-map').setView([center.lat, center.lng], 16);
+        applyMapTileLayers(btcRadarMap, false);
         radarLayersGroup = L.layerGroup().addTo(btcRadarMap);
       }
-      setTimeout(() => btcRadarMap.invalidateSize(), 200);
+      setTimeout(() => btcRadarMap.invalidateSize(), 150);
+      setTimeout(() => btcRadarMap.invalidateSize(), 500);
       radarLayersGroup.clearLayers();
 
       appState.stations.forEach((st, idx) => {
